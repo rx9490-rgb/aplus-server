@@ -4615,15 +4615,15 @@ body.aplus-notifications-open { overflow: hidden !important; }
     </div>
     <div style="padding:24px 22px;font-size:0.8rem;color:rgba(255,255,255,0.75);line-height:1.8;">
       <h4 style="color:#c4b5fd;margin:0 0 8px;font-size:0.88rem;">1. جمع المعلومات</h4>
-      <p style="margin:0 0 16px;">تجمع منصة A+ الطبي معلوماتك الأساسية (البريد الإلكتروني والاسم) عند التسجيل، وتطلب رقم الجوال عند الدفع عبر Tap لإتمام العملية فقط. لا نقوم ببيع أي معلومات شخصية لأطراف ثالثة.</p>
+      <p style="margin:0 0 16px;">تجمع منصة A+ الطبي معلوماتك الأساسية (البريد الإلكتروني والاسم) عند التسجيل. تتم عملية شراء كود التفعيل عبر متجر سلة، وتخضع البيانات التي تدخلها هناك لسياسة الخصوصية الخاصة بمتجر سلة ومزودي الدفع.</p>
       <h4 style="color:#c4b5fd;margin:0 0 8px;font-size:0.88rem;">2. استخدام المعلومات</h4>
       <p style="margin:0 0 16px;">تُستخدم معلوماتك لإدارة حسابك، تقديم الخدمات الطبية الذكية، إرسال تحديثات الاشتراك، وتحسين أداء المنصة من خلال التحليلات المجهولة الهوية.</p>
       <h4 style="color:#c4b5fd;margin:0 0 8px;font-size:0.88rem;">3. ملفات تعريف الارتباط</h4>
       <p style="margin:0 0 16px;">نستخدم ملفات تعريف الارتباط لحفظ إعداداتك وتذكر جلسة تسجيل الدخول وتحسين الأداء. يمكنك تعطيلها من إعدادات المتصفح مع العلم أن بعض الخدمات قد لا تعمل بشكل كامل.</p>
       <h4 style="color:#c4b5fd;margin:0 0 8px;font-size:0.88rem;">4. أمان البيانات</h4>
-      <p style="margin:0 0 16px;">نستخدم تشفير SSL بمعيار 256-bit لحماية جميع البيانات المنقولة. كلمات المرور مُشفرة ولا يمكن الوصول إليها. بيانات الدفع تُعالَج عبر بوابة Tap ولا تُخزَّن على خوادمنا.</p>
+      <p style="margin:0 0 16px;">نستخدم تشفير SSL لحماية البيانات المنقولة. كلمات المرور مُشفرة ولا يمكن الوصول إليها. تتم معالجة بيانات الدفع في متجر سلة ومزودي الدفع، ولا تُخزَّن على خوادم المنصة.</p>
       <h4 style="color:#c4b5fd;margin:0 0 8px;font-size:0.88rem;">5. مشاركة المعلومات</h4>
-      <p style="margin:0 0 16px;">لا نشارك معلوماتك الشخصية مع أي طرف ثالث إلا عند الضرورة القانونية أو لتقديم الخدمات (مثل بوابة Tap). جميع شركائنا ملزمون بسياسات خصوصية صارمة.</p>
+      <p style="margin:0 0 16px;">لا نشارك معلوماتك الشخصية مع أي طرف ثالث إلا عند الضرورة القانونية أو لإتمام الشراء عبر متجر سلة ومزودي الدفع.</p>
       <h4 style="color:#c4b5fd;margin:0 0 8px;font-size:0.88rem;">6. حقوقك</h4>
       <p style="margin:0 0 16px;">يحق لك طلب حذف حسابك وجميع بياناتك المرتبطة به في أي وقت. يمكنك التواصل معنا عبر الدعم الفني داخل التطبيق.</p>
       <h4 style="color:#c4b5fd;margin:0 0 8px;font-size:0.88rem;">7. التعديلات</h4>
@@ -10403,12 +10403,17 @@ function getSalaUrl(){
 }
 function saveSalaUrl(url){SALA_STORE_URL=url;localStorage.setItem('sala_store_url',url);}
 function openSalaStore(){
+  var api=typeof _authAPI==='function'?String(_authAPI()).replace(/\/+$/,''):'';
+  if(api){
+    window.location.assign(api+'/public/salla-checkout');
+    return;
+  }
   var url=getSalaUrl();
   if(!url||url==='https://salla.sa/your-store-link'){
     showNotification('⚠️ لم يتم ضبط رابط سلة من لوحة التحكم','#f59e0b');
     return;
   }
-  window.open(url,'_blank','noopener,noreferrer');
+  window.location.assign(url);
 }
 window.openSalaStore=openSalaStore;
 function formatSubscriptionPrice(value){
@@ -17356,7 +17361,7 @@ window._openSubPopup = async function(){
       <!-- زر شراء كود التفعيل من سلة -->
       <div style="padding:0.6rem 1.3rem 0.2rem;">
       <button onclick="openSalaStore()" style="width:100%;padding:0.82rem;background:linear-gradient(115deg,#6d28d9 0%,#8b5cf6 38%,#b8892c 72%,#e2c267 100%);border:1px solid rgba(255,255,255,.16);border-radius:13px;color:#fff;font-family:inherit;font-size:0.86rem;font-weight:900;cursor:pointer;box-shadow:0 9px 24px rgba(124,58,237,.24),inset 0 1px rgba(255,255,255,.25);">
-          <i class="fas fa-credit-card"></i> الدفع الآمن عبر Tap
+           <i class="fas fa-credit-card"></i> الشراء عبر متجر سلة
         </button>
       </div>
       <div class="aplus-sub-payments" aria-label="شعارات وسائل الدفع">
@@ -17365,7 +17370,7 @@ window._openSubPopup = async function(){
           <span class="aplus-sub-paymark apple-pay" role="img" aria-label="Apple Pay"><i class="fa-brands fa-apple-pay" aria-hidden="true"></i></span>
           <span class="aplus-sub-paymark visa" role="img" aria-label="Visa"><i class="fa-brands fa-cc-visa" aria-hidden="true"></i></span>
         </div>
-        <span class="aplus-sub-paynote">تظهر وسائل الدفع المتاحة عبر Tap عند إتمام الدفع.</span>
+        <span class="aplus-sub-paynote">تظهر وسائل الدفع المتاحة في متجر سلة عند إتمام الشراء.</span>
         <span class="aplus-sub-refund-note">اطلب استرداد كامل لأول اشتراك خلال 7 أيام من الشراء.</span>
       </div>
 
@@ -19932,7 +19937,7 @@ function showAplusNotif(msg,color,url){
     cursor:url?'pointer':'default',direction:'rtl',whiteSpace:'nowrap'
   });
   n.onclick=()=>{
-    if(url){window.open(url,'_blank');}
+    if(url){if(typeof window.openSalaStore==='function')window.openSalaStore();else window.open(url,'_blank');}
     n.style.transition='opacity 0.3s';n.style.opacity='0';
     setTimeout(()=>n.remove(),300);
   };
@@ -29349,7 +29354,7 @@ function _handlePremiumExpired(){
 }
 window._closePremBanner=function(){var b=document.getElementById('_premRenewalBanner');if(b)b.remove();};
 window._closeDelOv=function(){var o=document.getElementById('_delKeyOv');if(o)o.remove();};
-window._openStoreAndClose=function(){_closePremBanner();var url=typeof getSalaUrl==='function'?getSalaUrl():null;if(url)window.open(url,'_blank');};
+window._openStoreAndClose=function(){_closePremBanner();if(typeof window.openSalaStore==='function')window.openSalaStore();};
 window._goToAccountAndClose=function(){_closePremBanner();showPage('myAccountPage');if(typeof _toggleCodeBox==='function')setTimeout(_toggleCodeBox,400);};
 function _showRenewalNotification(){
   if(document.getElementById('_premRenewalBanner'))return;
@@ -31102,7 +31107,7 @@ function applyTopBarSettings(){
 
 function renderSalaSettingsInto(el){
   let currentUrl=getSalaUrl();
-  let isDefault=currentUrl==='https://salla.sa/your-store-link';
+  let isDefault=!currentUrl||currentUrl==='https://salla.sa/your-store-link';
   el.innerHTML=`
     <div style="width:100%;padding:0;box-sizing:border-box;overflow:hidden;">
 
@@ -31279,12 +31284,12 @@ window.clearSocialAdmin=async function(){
   showNotification('تم مسح الروابط','#6b7280');
 };
 
-window.saveSalaUrlAdmin=function(){
+window.saveSalaUrlAdmin=async function(){
   let url=document.getElementById('salaUrlInput').value.trim();
   if(!url){showNotification('⚠️ يرجى إدخال الرابط','#f59e0b');return;}
-  if(!url.startsWith('http')&&!url.startsWith('https')){url='https://'+url;}
+  if(!/^https:\/\//i.test(url)){showNotification('⚠️ أدخل رابط سلة يبدأ بـ https://','#f59e0b');return;}
   saveSalaUrl(url);
-  saveSetting('sala_store_url',url);
+  if(!await saveSetting('sala_store_url',url))return;
   showAdminSection('adminSalaPage');
 };
 
@@ -31297,7 +31302,8 @@ window.testSalaUrl=function(){
 window.clearSalaUrl=async function(){
   if(!await window.aplusConfirm('هل تريد مسح الرابط؟'))return;
   localStorage.removeItem('sala_store_url');
-  SALA_STORE_URL='https://salla.sa/your-store-link';
+  SALA_STORE_URL='';
+  if(!await saveSetting('sala_store_url',''))return;
   showNotification('تم مسح الرابط','#6b7280');
   showAdminSection('adminSalaPage');
 };
@@ -33913,7 +33919,7 @@ function renderMyAccount(){
           </div>
           <div class="acc-btns-row">
             <button onclick="_toggleCodeBox()" class="acc-btn-secondary"><i class="fas fa-sync" style="color:#a78bfa;"></i> إعادة الاشتراك بكود</button>
-            ${hasStore?`<button onclick="window.open('${escapeHtml(salaUrl)}','_blank')" class="acc-btn-secondary"><i class="fas fa-shopping-bag" style="color:#f59e0b;"></i> إعادة الاشتراك</button>`:'<button onclick="showNotification(\'يرجى التواصل مع الإدارة للتجديد\',\'#f59e0b\')" class="acc-btn-secondary"><i class="fas fa-shopping-bag" style="color:#f59e0b;"></i> إعادة الاشتراك</button>'}
+            ${hasStore?`<button onclick="openSalaStore()" class="acc-btn-secondary"><i class="fas fa-shopping-bag" style="color:#f59e0b;"></i> إعادة الاشتراك</button>`:'<button onclick="showNotification(\'يرجى التواصل مع الإدارة للتجديد\',\'#f59e0b\')" class="acc-btn-secondary"><i class="fas fa-shopping-bag" style="color:#f59e0b;"></i> إعادة الاشتراك</button>'}
           </div>
           <div id="accCodeBox" style="display:none;margin-top:0.2rem;">
             <input id="accCodeInput" type="text" placeholder="أدخل كود التفعيل…" class="input-field" style="width:100%;margin-bottom:0.6rem;text-align:center;letter-spacing:3px;font-size:0.95rem;">
@@ -33923,7 +33929,7 @@ function renderMyAccount(){
           <div class="acc-upgrade-box">
             ${_pLastExp?`<div style="font-size:0.72rem;color:#ef4444;margin-bottom:0.5rem;background:rgba(239,68,68,0.07);border-radius:0.5rem;padding:0.3rem 0.5rem;">📋 انتهى اشتراكك السابق في: ${_pLastExp}</div>`:''}
             <p class="acc-upgrade-txt">احصل على وصول غير محدود لجميع الخدمات المميزة<br>وجميع الأدوات الطبية الذكية 🚀</p>
-            ${hasStore?`<button onclick="window.open('${escapeHtml(salaUrl)}','_blank')" class="acc-btn-primary" style="background:linear-gradient(135deg,#f59e0b,#d97706);box-shadow:0 4px 18px rgba(245,158,11,0.4);"><i class="fas fa-shopping-cart"></i> اشتراك من جديد</button>`:''}
+            ${hasStore?`<button onclick="openSalaStore()" class="acc-btn-primary" style="background:linear-gradient(135deg,#f59e0b,#d97706);box-shadow:0 4px 18px rgba(245,158,11,0.4);"><i class="fas fa-shopping-cart"></i> اشتراك من جديد</button>`:''}
             <button onclick="_toggleCodeBox()" class="acc-btn-secondary"><i class="fas fa-key" style="color:#f59e0b;"></i> لديّ كود تفعيل</button>
             <div id="accCodeBox" style="display:none;margin-top:0.7rem;">
               <input id="accCodeInput" type="text" placeholder="أدخل كود التفعيل…" class="input-field" style="width:100%;margin-bottom:0.6rem;text-align:center;letter-spacing:3px;font-size:0.95rem;">
@@ -40555,19 +40561,19 @@ body.aplus-free-mode .aplus-free-hero-card{display:flex;}
         </div>
       </div>
 
-      <!-- الدفع عبر Tap — وسائل الدفع المتاحة تظهر في صفحة الدفع الآمنة -->
+      <!-- رابط الشراء عبر متجر سلة -->
       <div id="_legacyPaymentMethodsPage" style="display:none;padding:0.75rem 1.4rem;border-bottom:1px solid rgba(212,175,55,0.08);">
-        <div style="font-size:0.58rem;color:rgba(212,175,55,0.5);font-weight:800;letter-spacing:2px;text-transform:uppercase;text-align:center;margin-bottom:0.55rem;">الدفع الآمن عبر Tap</div>
+        <div style="font-size:0.58rem;color:rgba(212,175,55,0.5);font-weight:800;letter-spacing:2px;text-transform:uppercase;text-align:center;margin-bottom:0.55rem;">الشراء عبر متجر سلة</div>
         <div style="display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;">
-          <span style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:5px 12px;font-size:0.67rem;color:rgba(255,255,255,0.65);display:flex;align-items:center;gap:4px;">💳 Tap</span>
+          <span style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:5px 12px;font-size:0.67rem;color:rgba(255,255,255,0.65);display:flex;align-items:center;gap:4px;">🛒 سلة</span>
         </div>
       </div>
     </div>
 
-    <!-- ── الدفع الآمن عبر Tap ── -->
+    <!-- ── الشراء عبر متجر سلة ── -->
     <div class="pay-page-methods" style="background:linear-gradient(145deg,rgba(255,255,255,0.02),rgba(255,255,255,0)),#0f0d1f;border:1px solid rgba(212,175,55,0.14);border-radius:24px;padding:1.4rem;margin-bottom:1rem;box-shadow:0 8px 40px rgba(0,0,0,0.4);">
-      <div style="font-size:0.7rem;color:rgba(212,175,55,0.55);font-weight:800;letter-spacing:1.5px;text-align:center;margin-bottom:1rem;">✦ الدفع الآمن عبر Tap ✦</div>
-       <button type="button" onclick="openSalaStore()" style="width:100%;padding:0.9rem;border:0;border-radius:0.9rem;background:linear-gradient(135deg,#f59e0b,#d97706);color:#fff;font-family:inherit;font-size:0.9rem;font-weight:800;cursor:pointer;">💳 Visa أو Apple Pay عبر Tap</button>
+      <div style="font-size:0.7rem;color:rgba(212,175,55,0.55);font-weight:800;letter-spacing:1.5px;text-align:center;margin-bottom:1rem;">✦ الشراء عبر متجر سلة ✦</div>
+       <button type="button" onclick="openSalaStore()" style="width:100%;padding:0.9rem;border:0;border-radius:0.9rem;background:linear-gradient(135deg,#f59e0b,#d97706);color:#fff;font-family:inherit;font-size:0.9rem;font-weight:800;cursor:pointer;">🛒 الشراء عبر متجر سلة</button>
     </div>
 
     <details class="pay-page-code" style="background:#0f0d1f;border:1px solid rgba(212,175,55,0.14);border-radius:16px;padding:0.9rem 1rem;margin-bottom:1rem;">
@@ -40584,7 +40590,7 @@ body.aplus-free-mode .aplus-free-hero-card{display:flex;}
       <div style="display:flex;align-items:center;justify-content:center;gap:18px;flex-wrap:wrap;">
         <div class="_lux-security-badge"><span class="ico">🔐</span><span class="lbl">SSL 256-bit</span><span class="sub">تشفير كامل</span></div>
         <div class="_lux-divider"></div>
-        <div class="_lux-security-badge"><span class="ico"><i class="fas fa-shield-alt"></i></span><span class="lbl">Tap</span><span class="sub">بوابة الدفع</span></div>
+        <div class="_lux-security-badge"><span class="ico"><i class="fas fa-shopping-bag"></i></span><span class="lbl">سلة</span><span class="sub">متجر الشراء</span></div>
         <div class="_lux-divider"></div>
         <div class="_lux-security-badge"><span class="ico">✅</span><span class="lbl">PCI-DSS</span><span class="sub">معيار الأمان</span></div>
         <div class="_lux-divider"></div>
@@ -40641,17 +40647,17 @@ body.aplus-free-mode .aplus-free-hero-card{display:flex;}
       </div>
     </div>
 
-    <!-- الدفع عبر Tap — وسائل الدفع المتاحة تظهر في صفحة الدفع الآمنة -->
+    <!-- رابط الشراء عبر متجر سلة -->
     <div id="_legacyPaymentMethodsModal" style="display:none;position:relative;z-index:2;padding:10px 18px 8px;border-bottom:1px solid rgba(212,175,55,0.07);">
-        <div style="font-size:0.58rem;color:rgba(212,175,55,0.5);text-align:center;margin-bottom:6px;letter-spacing:2px;text-transform:uppercase;font-weight:800;">الدفع الآمن عبر Tap</div>
+        <div style="font-size:0.58rem;color:rgba(212,175,55,0.5);text-align:center;margin-bottom:6px;letter-spacing:2px;text-transform:uppercase;font-weight:800;">الشراء عبر متجر سلة</div>
       <div style="display:flex;align-items:center;justify-content:center;gap:5px;flex-wrap:wrap;">
-        <span style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:4px 10px;font-size:0.65rem;color:rgba(255,255,255,0.65);display:flex;align-items:center;gap:3px;">💳 Tap</span>
+        <span style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:4px 10px;font-size:0.65rem;color:rgba(255,255,255,0.65);display:flex;align-items:center;gap:3px;">🛒 سلة</span>
       </div>
     </div>
 
-    <!-- الدفع عبر Tap -->
+    <!-- الشراء عبر متجر سلة -->
     <div style="position:relative;z-index:2;padding:16px 18px 8px;">
-      <button type="button" onclick="openSalaStore()" style="width:100%;padding:0.85rem;border:0;border-radius:0.9rem;background:linear-gradient(135deg,#f59e0b,#d97706);color:#fff;font-family:inherit;font-size:0.85rem;font-weight:800;cursor:pointer;">💳 اختر وسيلة الدفع</button>
+      <button type="button" onclick="openSalaStore()" style="width:100%;padding:0.85rem;border:0;border-radius:0.9rem;background:linear-gradient(135deg,#f59e0b,#d97706);color:#fff;font-family:inherit;font-size:0.85rem;font-weight:800;cursor:pointer;">🛒 الشراء عبر متجر سلة</button>
     </div>
 
     <!-- مزايا -->
@@ -40674,7 +40680,7 @@ body.aplus-free-mode .aplus-free-hero-card{display:flex;}
       <div style="display:flex;align-items:center;justify-content:center;gap:16px;padding:10px 14px;background:rgba(255,255,255,0.02);border:1px solid rgba(212,175,55,0.08);border-radius:14px;flex-wrap:wrap;">
         <div class="_lux-security-badge"><span class="ico">🔐</span><span class="lbl">SSL 256-bit</span><span class="sub">تشفير كامل</span></div>
         <div class="_lux-divider"></div>
-        <div class="_lux-security-badge"><span class="ico"><i class="fas fa-shield-alt"></i></span><span class="lbl">Tap</span><span class="sub">بوابة الدفع</span></div>
+        <div class="_lux-security-badge"><span class="ico"><i class="fas fa-shopping-bag"></i></span><span class="lbl">سلة</span><span class="sub">متجر الشراء</span></div>
         <div class="_lux-divider"></div>
         <div class="_lux-security-badge"><span class="ico">✅</span><span class="lbl">PCI-DSS</span><span class="sub">معيار الأمان</span></div>
         <div class="_lux-divider"></div>
@@ -40710,7 +40716,7 @@ window.openAplusPayment=function(opts){
   function _upgradePremiumBtn(){
     var btn=document.getElementById('premiumSubscribeBtn');
     if(!btn)return;
-    btn.innerHTML='<i class="fas fa-credit-card"></i> الدفع الآمن عبر Tap';
+     btn.innerHTML='<i class="fas fa-credit-card"></i> الشراء عبر متجر سلة';
     btn.style.background='linear-gradient(135deg,#f59e0b,#d97706)';
     btn.onclick=function(){
       var m=document.getElementById('premiumModal');if(m)m.style.display='none';
@@ -51282,8 +51288,6 @@ body.aplus-user-light .aplus-theme-choices button[aria-pressed="true"]{color:#ff
       console.error('[Fatora checkout]',error&&error.message||error);
     }
   };
-  window.openSalaStore=window._startFatoraCheckout;
-  window.openAplusPayment=window._startFatoraCheckout;
 
   function _wireFatoraReturn(){
     var params=new URLSearchParams(window.location.search);
@@ -51515,9 +51519,6 @@ body.aplus-user-light .aplus-theme-choices button[aria-pressed="true"]{color:#ff
       console.error('[Tap tutor checkout]',error&&error.message||error);
     }
   };
-  window.openSalaStore=window._startTapCheckout;
-  window.openAplusPayment=window._startTapCheckout;
-  window._startFatoraCheckout=window._startTapCheckout;
 
   function _wireTapReturn(){
     var params=new URLSearchParams(window.location.search);
@@ -51565,7 +51566,6 @@ body.aplus-user-light .aplus-theme-choices button[aria-pressed="true"]{color:#ff
   else _wireTapReturn();
 })();
 </script>
-<script src="/tap-payment-methods.js" defer></script>
 <!-- صفحة المتجر العامة لـTap: https://aplus.blog/?store=tap. يبقى المسار القديم متاحاً للتوافق. -->
 <script>
 (function(){
@@ -51629,10 +51629,10 @@ body.aplus-user-light .aplus-theme-choices button[aria-pressed="true"]{color:#ff
           <h2>الاشتراك المميز الشهري — A+ الطبي</h2>
           <div class="ap-tabby-price"><span id="ap-tabby-price">${price.toFixed(2)}</span> <small>ر.س / شهر</small></div>
           <span class="ap-tabby-tag">وصول رقمي بعد تفعيل الاشتراك</span>
-          <span class="ap-tabby-tag">الدفع الإلكتروني عبر Tap</span>
+          <span class="ap-tabby-tag">الشراء عبر متجر سلة</span>
           <p style="color:var(--muted)">اشتراك رقمي يتيح الوصول إلى الخدمات المميزة في المنصة طوال مدة الاشتراك.</p>
           <ul class="ap-tabby-features"><li>أدوات التلخيص والمراجعة الطبية</li><li>إنشاء اختبارات وأسئلة تدريبية</li><li>أدوات تعليمية لحساب الجرعات</li><li>مساعد ذكي للمحتوى الطبي</li></ul>
-          <a class="ap-tabby-cta" href="https://aplus.blog/" rel="noopener">عرض الاشتراك والشراء من المنصة</a>
+           <a class="ap-tabby-cta" href="${String(window.APLUS_EXTERNAL_API||window.location.origin+'/api').replace(/\/+$/,'')+'/public/salla-checkout'}" rel="noopener">شراء كود الاشتراك من متجر سلة</a>
           <p class="ap-tabby-note">السعر النهائي وشروط الاشتراك المعروضة عند إتمام الطلب في المنصة هي المعتمدة.</p>
         </section>
         <section class="ap-tabby-section" id="ap-tabby-privacy">
