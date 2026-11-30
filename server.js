@@ -3793,6 +3793,29 @@ app.get("/api/public/settings", async (_req, res) => {
   }
 });
 
+app.get("/api/public/salla-checkout", async (_req, res) => {
+  try {
+    const result = await db.query("SELECT value FROM settings WHERE key=$1", ["sala_store_url"]);
+    const configuredUrl = typeof result.rows[0]?.value === "string"
+      ? result.rows[0].value.trim()
+      : "";
+    let checkoutUrl;
+    try {
+      checkoutUrl = new URL(configuredUrl);
+    } catch {
+      checkoutUrl = null;
+    }
+    if (!checkoutUrl || checkoutUrl.protocol !== "https:") {
+      return res.status(404).type("text/plain").send("لم يتم ضبط رابط متجر سلة من لوحة التحكم.");
+    }
+    res.set("Cache-Control", "no-store");
+    return res.redirect(302, checkoutUrl.href);
+  } catch (error) {
+    console.error("SALLA_CHECKOUT_REDIRECT:", error?.message || error);
+    return res.status(503).type("text/plain").send("تعذر فتح متجر سلة.");
+  }
+});
+
 app.get("/api/settings", async (req, res) => {
   try {
     if (!(await isAdminRequest(req))) return res.status(403).json({ error: "forbidden" });
@@ -6942,25 +6965,9 @@ app.get(["/", "/index.html"], async (req, res, next) => {
       }
     }
     if (!html) return next(lastError || new Error("frontend_index_not_found"));
-    const tapSdkOrigin = "https://tap-sdks.b-cdn.net";
-    html = html.replace(/(script-src\s+[^;]*)(;)/i, (match, directive, end) =>
-      directive.includes(tapSdkOrigin) ? match : `${directive} ${tapSdkOrigin}${end}`
-    );
-    html = html.replace(/(style-src\s+[^;]*)(;)/i, (match, directive, end) =>
-      directive.includes(tapSdkOrigin) ? match : `${directive} ${tapSdkOrigin}${end}`
-    );
-    const oldPaymentScript = '<script src="/tap-payment-methods.js" defer></script>';
-    const inlinePaymentScript = '<script src="/tap-payment-inline.js" defer></script>';
-    const paymentScripts = `${oldPaymentScript}\n${inlinePaymentScript}`;
-    if (html.includes(oldPaymentScript) && !html.includes(inlinePaymentScript)) {
-      html = html.replace(oldPaymentScript, paymentScripts);
-    } else if (html.includes(inlinePaymentScript) && !html.includes(oldPaymentScript)) {
-      html = html.replace(inlinePaymentScript, paymentScripts);
-    } else if (!html.includes("/tap-payment-inline.js")) {
-      const scriptTag = paymentScripts;
-      if (!/<\/body\s*>/i.test(html)) throw new Error("frontend_body_close_not_found");
-      html = html.replace(/<\/body\s*>/i, `${scriptTag}\n</body>`);
-    }
+    html = html
+      .replace(/<script\b[^>]*src=["']\/tap-payment-(?:methods|inline)\.js["'][^>]*>\s*<\/script>/gi, "")
+      .replace(/https:\/\/tap-sdks\.b-cdn\.net/g, "");
     res.set("Cache-Control", "no-cache").type("html").send(html);
   } catch (error) {
     next(error);
