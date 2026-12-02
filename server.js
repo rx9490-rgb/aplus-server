@@ -5988,21 +5988,48 @@ function safeOpenRouterModel(value, fallback) {
     !model
     || !model.includes("/")
     || model === "llama-3.3-70b-versatile"
+    || model === "google/gemini-2.5-pro"
     || model === "anthropic/claude-3.5-sonnet"
+    || model === "anthropic/claude-sonnet-4"
   ) {
     return fallback;
   }
   return model;
 }
+
+function openRouterPayloadError(payload) {
+  const error = payload?.error
+    || payload?.choices?.find((choice) => choice?.error)?.error
+    || null;
+  if (!error) return null;
+  const code = Number(error.code || error.status);
+  const rawMessage = typeof error === "string" ? error : error.message;
+  return {
+    code: Number.isInteger(code) && code > 0 ? code : null,
+    message: sanitizeMonitorText(rawMessage || "openrouter_response_error", 500),
+  };
+}
+
+function openRouterTextContent(content) {
+  if (typeof content === "string") return content.trim();
+  if (Array.isArray(content)) {
+    return content.map((part) => {
+      if (typeof part === "string") return part;
+      return typeof part?.text === "string" ? part.text : "";
+    }).join("").trim();
+  }
+  return "";
+}
+
 // النماذج مضبوطة كخيارات إدارية، لكن كل طلب يختار نموذجاً واحداً فقط.
 // لا توجد مراجعات أو محاولات احتياطية مدفوعة تلقائية.
 //
 // Blackbox اختياري لأن اسم الموديل يتغير حسب ما هو متاح في OpenRouter.
 // لتفعيله أضف AI_BLACKBOX_MODEL بالمعرّف الظاهر في OpenRouter.
 const OPENROUTER_MODELS = [
-  safeOpenRouterModel(process.env.AI_PRIMARY_MODEL, "google/gemini-2.5-pro"),
+  safeOpenRouterModel(process.env.AI_PRIMARY_MODEL, "google/gemini-4-hydrogen"),
   safeOpenRouterModel(process.env.AI_REVIEW_MODEL, "openai/gpt-4.1-mini"),
-  safeOpenRouterModel(process.env.AI_CLAUDE_MODEL, "anthropic/claude-sonnet-4"),
+  safeOpenRouterModel(process.env.AI_CLAUDE_MODEL, "anthropic/claude-sonnet-5"),
   safeOpenRouterModel(process.env.AI_DEEPSEEK_MODEL, "deepseek/deepseek-chat-v3.1"),
   safeOpenRouterModel(process.env.AI_QWEN_MODEL, "qwen/qwen-2.5-72b-instruct"),
   safeOpenRouterModel(process.env.AI_LLAMA_MODEL, "meta-llama/llama-3.3-70b-instruct"),
@@ -6013,7 +6040,7 @@ const OPENROUTER_MODELS = [
 ].filter((model, index, all) => model && all.indexOf(model) === index);
 const ARABIC_MODEL = safeOpenRouterModel(
   process.env.AI_ARABIC_MODEL,
-  "google/gemini-2.5-pro"
+  "google/gemini-4-hydrogen"
 );
 const AI_QUALITY_SYSTEM = `
 أنت المساعد الرئيسي لموقع طبي تعليمي، وتنفذ كل أنواع المهام: الواجبات،
@@ -6177,7 +6204,7 @@ async function openRouterCompletion(model, messages, maxTokens, temperature = 0.
       body: JSON.stringify({
         model,
         messages,
-        max_tokens: maxTokens,
+        max_completion_tokens: maxTokens,
         temperature,
         top_p: 0.9,
         stream: false
@@ -6192,14 +6219,15 @@ async function openRouterCompletion(model, messages, maxTokens, temperature = 0.
       model,
     }));
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
+    const apiError = openRouterPayloadError(data);
+    if (!response.ok || apiError) {
       return {
         ok: false,
-        status: response.status,
-        message: sanitizeMonitorText(data?.error?.message || `HTTP ${response.status}`, 500)
+        status: apiError?.code || response.status,
+        message: apiError?.message || sanitizeMonitorText(`HTTP ${response.status}`, 500)
       };
     }
-    const content = String(data?.choices?.[0]?.message?.content || "").trim();
+    const content = openRouterTextContent(data?.choices?.[0]?.message?.content);
     return content
       ? { ok: true, content, model }
       : { ok: false, status: 502, message: "empty_response" };
@@ -6344,6 +6372,7 @@ app.post("/api/ai/call", async (req, res) => {
       res.status(failedStatus).json({
         ok: false,
         error: failedStatus === 503 ? "openrouter_temporarily_unavailable" : "openrouter_request_failed",
+        upstreamStatus: qualityResult.status || null,
         detail: qualityResult.message || undefined,
       });
       return;
@@ -6370,7 +6399,7 @@ app.post("/api/ai/call", async (req, res) => {
           body: JSON.stringify({
             model,
             messages,
-            max_tokens: safeMaxTokens,
+            max_completion_tokens: safeMaxTokens,
             temperature: isHighAccuracyTask(requestText) ? 0.1 : 0.2,
             top_p: 0.9,
             stream: false
@@ -6379,16 +6408,17 @@ app.post("/api/ai/call", async (req, res) => {
         });
         aiDiagnostic(req, "openrouter_response", { model, statusCode: response.status });
         const data = await response.json().catch(() => ({}));
-        if (!response.ok) {
+        const apiError = openRouterPayloadError(data);
+        if (!response.ok || apiError) {
           lastError = {
-            status: response.status,
-            message: sanitizeMonitorText(data?.error?.message || `HTTP ${response.status}`, 500)
+            status: apiError?.code || response.status,
+            message: apiError?.message || sanitizeMonitorText(`HTTP ${response.status}`, 500)
           };
           console.error("[OpenRouter] model failed", model, response.status, lastError.message);
           // لا نعيد المحاولة على نموذج آخر بعد أي فشل؛ قد يكون المزود احتسب الطلب.
           break;
         }
-        const content = String(data?.choices?.[0]?.message?.content || "").trim();
+        const content = openRouterTextContent(data?.choices?.[0]?.message?.content);
         if (!content) {
           lastError = { status: 502, message: "empty_response" };
           break;
@@ -6411,6 +6441,7 @@ app.post("/api/ai/call", async (req, res) => {
     res.status(retryable ? 503 : 502).json({
       ok: false,
       error: retryable ? "openrouter_temporarily_unavailable" : "openrouter_request_failed",
+      upstreamStatus: lastError?.status || null,
       detail: lastError?.message || undefined
     });
   } catch (error) {
@@ -6506,10 +6537,10 @@ app.post("/api/openrouter/stream", async (req, res) => {
     if (sentAny) break;
       /* محاولة واحدة فقط؛ لا ننتقل إلى مزود أو نموذج احتياطي. */
       for (let attempt = 0; attempt < 1; attempt++) {
+      const ctrl = new AbortController();
+      const tm = setTimeout(() => ctrl.abort(), 90000);
       try {
-        const ctrl = new AbortController();
         if (clientGone) return;
-        const tm = setTimeout(() => ctrl.abort(), 90000);
         aiDiagnostic(req, "openrouter_dispatch", { model, promptChars: String(prompt).length, stream: true });
         const upstream = await fetch("https://openrouter.ai/api/v1/chat/completions", {
           method: "POST",
@@ -6520,28 +6551,55 @@ app.post("/api/openrouter/stream", async (req, res) => {
             "HTTP-Referer": process.env.FRONTEND_URL || "https://aplus.blog",
             "X-Title": "A+ Medical"
           },
-          body: JSON.stringify({
+        body: JSON.stringify({
             model,
             messages,
-            max_tokens: safeMaxTokens,
+            max_completion_tokens: safeMaxTokens,
             temperature: isHighAccuracyTask(`${systemPrompt}\n${prompt}`) ? 0.1 : 0.2,
             top_p: 0.9,
             stream: true
           }),
           signal: ctrl.signal
         });
-        clearTimeout(tm);
         aiDiagnostic(req, "openrouter_response", { model, statusCode: upstream.status, stream: true });
 
         if (!upstream.ok) {
           const txt = await upstream.text().catch(() => "");
-          lastErr = { status: upstream.status, body: txt };
+          let payload = null;
+          try { payload = JSON.parse(txt); } catch {}
+          const apiError = openRouterPayloadError(payload);
+          lastErr = {
+            status: apiError?.code || upstream.status,
+            body: apiError?.message || sanitizeMonitorText(txt || `HTTP ${upstream.status}`, 500),
+          };
           // قد تكون الفاتورة احتُسبت حتى لو أعاد المزود خطأ؛ لا نكرر الإرسال.
           break;
         }
 
         if (!upstream.body) {
           lastErr = { status: 200, body: "empty_stream" };
+          break;
+        }
+        if (!(upstream.headers.get("content-type") || "").toLowerCase().includes("text/event-stream")) {
+          const txt = await upstream.text().catch(() => "");
+          let payload = null;
+          try { payload = JSON.parse(txt); } catch {}
+          const apiError = openRouterPayloadError(payload);
+          if (apiError) {
+            lastErr = { status: apiError.code || upstream.status, body: apiError.message };
+          } else {
+            const content = openRouterTextContent(payload?.choices?.[0]?.message?.content);
+            if (content) {
+              res.write(`data: ${JSON.stringify({ text: content })}\n\n`);
+              res.write(`data: ${JSON.stringify({ msg: "done" })}\n\n`);
+              res.end();
+              return;
+            }
+            lastErr = {
+              status: upstream.status || 502,
+              body: sanitizeMonitorText(txt || "invalid_stream_response", 500),
+            };
+          }
           break;
         }
         const reader = upstream.body.getReader();
@@ -6565,8 +6623,9 @@ app.post("/api/openrouter/stream", async (req, res) => {
             if (!line.startsWith("data: ")) continue;
             try {
               const d = JSON.parse(line.slice(6));
-              if (d.error) {
-                upstreamError = d.error;
+              const apiError = openRouterPayloadError(d);
+              if (apiError) {
+                upstreamError = apiError;
                 continue;
               }
               const c = d.choices?.[0]?.delta?.content;
@@ -6578,8 +6637,11 @@ app.post("/api/openrouter/stream", async (req, res) => {
             } catch {}
           }
         }
-        if (upstreamError && !attemptText.trim()) {
-          lastErr = { status: 502, body: JSON.stringify(upstreamError) };
+        if (upstreamError) {
+          lastErr = {
+            status: upstreamError.code || 502,
+            body: upstreamError.message || "openrouter_stream_error",
+          };
           break;
         }
         if (!attemptText.trim()) {
@@ -6590,21 +6652,31 @@ app.post("/api/openrouter/stream", async (req, res) => {
         res.end();
         return;
       } catch (e) {
-        lastErr = e;
+        lastErr = {
+          status: e?.name === "AbortError" ? 504 : 503,
+          body: sanitizeMonitorText(
+            e?.name === "AbortError" ? "timeout" : (e?.message || "network"),
+            500
+          ),
+        };
         // لا تكرر الطلب بعد انقطاع أو مهلة؛ نتيجة المحاولة الأولى قد تكون غير معلومة.
+      } finally {
+        clearTimeout(tm);
       }
     }
   }
 
-  if (!sentAny) {
+  if (lastErr || !sentAny) {
     let code = "network";
-    if (lastErr && typeof lastErr === "object" && lastErr.status) {
+    if (lastErr?.body === "empty_stream") {
+      code = "empty_response";
+    } else if (lastErr && typeof lastErr === "object" && lastErr.status) {
       if (lastErr.status === 401 || lastErr.status === 403) code = "auth";
+      else if (lastErr.status === 200) code = "response_error";
       else code = String(lastErr.status);
     } else {
       const m = (lastErr?.message || lastErr?.name || String(lastErr || "")).toLowerCase();
       if (m.includes("abort") || m.includes("timeout")) code = "timeout";
-      else if (lastErr?.body === "empty_stream") code = "empty_response";
     }
     console.error("[OpenRouter] all models failed", {
       code,
@@ -6674,13 +6746,13 @@ app.post("/api/openrouter/vision", async (req, res) => {
   });
   // تحليل الصورة لا ينتقل تلقائياً إلى نماذج أخرى؛ هذا الاستدعاء هو المحاولة الوحيدة.
   const VISION_MODELS = [
-    safeOpenRouterModel(process.env.AI_VISION_MODEL, "google/gemini-2.5-pro")
+    safeOpenRouterModel(process.env.AI_VISION_MODEL, "google/gemini-4-hydrogen")
   ];
   let lastErr = null;
   for (const model of VISION_MODELS) {
+    const ctrl = new AbortController();
+    const tm = setTimeout(() => ctrl.abort(), 60000);
     try {
-      const ctrl = new AbortController();
-      const tm = setTimeout(() => ctrl.abort(), 60000);
       aiDiagnostic(req, "openrouter_dispatch", { model, imageCount: images.length, imageChars });
       const upstream = await fetch("https://openrouter.ai/api/v1/chat/completions", {
         method: "POST",
@@ -6702,36 +6774,41 @@ app.post("/api/openrouter/vision", async (req, res) => {
             {
               role: "user",
               content: [
+                { type: "text", text: prompt },
                 ...images.map((image) => ({ type: "image_url", image_url: { url: image } })),
-                { type: "text", text: prompt }
               ]
             }
           ],
-          max_tokens: safeMaxTokens,
+          max_completion_tokens: safeMaxTokens,
           temperature: 0.1,
           top_p: 0.9
         }),
         signal: ctrl.signal
       });
-      clearTimeout(tm);
       aiDiagnostic(req, "openrouter_response", { model, statusCode: upstream.status });
-      if (upstream.ok) {
-        const data = await upstream.json();
-        const content = data?.choices?.[0]?.message?.content;
+      const data = await upstream.json().catch(() => null);
+      const apiError = openRouterPayloadError(data);
+      if (!upstream.ok || apiError) {
+        lastErr = {
+          status: apiError?.code || upstream.status,
+          body: apiError?.message || sanitizeMonitorText(`HTTP ${upstream.status}`, 500),
+        };
+        // لا توجد محاولة ثانية بعد أي استجابة أو خطأ.
+      } else {
+        const content = openRouterTextContent(data?.choices?.[0]?.message?.content);
         if (content) {
-          res.json({ ok: true, content });
+          res.json({ ok: true, content, model });
           return;
         }
-      } else {
-        const txt = await upstream.text().catch(() => "");
-        lastErr = { status: upstream.status, body: sanitizeMonitorText(txt, 500) };
-        // لا توجد محاولة ثانية بعد أي استجابة أو خطأ.
+        lastErr = { status: 502, body: "empty_response" };
       }
     } catch (e) {
       lastErr = {
         status: e?.name === "AbortError" ? 504 : 503,
         body: sanitizeMonitorText(e?.name === "AbortError" ? "timeout" : (e?.message || "network"), 500),
       };
+    } finally {
+      clearTimeout(tm);
     }
   }
   let code = "network";
@@ -6747,6 +6824,7 @@ app.post("/api/openrouter/vision", async (req, res) => {
   res.status(lastErr?.status === 413 ? 413 : 502).json({
     ok: false,
     error: code,
+    upstreamStatus: lastErr?.status || null,
     detail: sanitizeMonitorText(lastErr?.body || "", 500),
   });
 });
