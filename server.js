@@ -121,6 +121,7 @@ async function initDB() {
       banned            BOOLEAN DEFAULT FALSE,
       activation_code   TEXT,
       employee_code     TEXT,
+      device_fingerprint TEXT,
       deleted_at        BIGINT,
       created_at        BIGINT DEFAULT 0,
       last_seen         BIGINT DEFAULT 0
@@ -173,6 +174,21 @@ async function initDB() {
     CREATE TABLE IF NOT EXISTS settings (
       key   TEXT PRIMARY KEY,
       value JSONB
+    );
+    CREATE TABLE IF NOT EXISTS salla_order_activations (
+      order_id       TEXT NOT NULL,
+      product_key    TEXT NOT NULL,
+      customer_email TEXT NOT NULL,
+      product_type   TEXT NOT NULL DEFAULT 'premium',
+      tutor_id       TEXT,
+      plan           TEXT,
+      lessons        INTEGER DEFAULT 0,
+      amount         NUMERIC(10,2) DEFAULT 0,
+      status         TEXT NOT NULL DEFAULT 'pending',
+      activation_code TEXT,
+      created_at     BIGINT NOT NULL,
+      activated_at   BIGINT DEFAULT 0,
+      PRIMARY KEY (order_id, product_key)
     );
     CREATE TABLE IF NOT EXISTS user_settings (
       user_email  TEXT PRIMARY KEY,
@@ -656,6 +672,7 @@ async function initDB() {
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS locked_until BIGINT DEFAULT 0`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN DEFAULT FALSE`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS employee_code TEXT`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS device_fingerprint TEXT`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS staff_role TEXT DEFAULT ''`,
     `ALTER TABLE notifications ADD COLUMN IF NOT EXISTS action_url TEXT DEFAULT ''`,
     `ALTER TABLE private_tutors ADD COLUMN IF NOT EXISTS tutor_email TEXT DEFAULT ''`,
@@ -807,7 +824,7 @@ function moderatorPermissionForRequest(req) {
       else if (key === "svcSettings") needed.add("canManageServiceSettings");
       else if (key === "screenBanners") needed.add("canManageBanners");
       else if (key === "social_links" || key === "socialFooterText") needed.add("canManageSocial");
-      else if (key === "sala_store_url") needed.add("canManageStore");
+       else if (key === "sala_store_url" || key === "salla_product_id") needed.add("canManageStore");
       else if (key === "motivationalQuotes") needed.add("canManageQuotes");
       else if (/^(?:dict|dictionary)/i.test(key)) needed.add("canManageDictionary");
       else if (/api|key/i.test(key)) needed.add("canManageApi");
@@ -868,7 +885,9 @@ async function isAdminRequest(req) {
 
 // سجل الأخطاء وإجراءات المعالجة تتطلب جلسة مدير صالحة؛ لا تقبل مفتاح الإدارة وحده.
 async function getMonitoringAdmin(req) {
-  const token = String(req.headers["x-session-token"] || "");
+  const authorization = String(req.headers.authorization || "");
+  const bearer = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+  const token = String(req.headers["x-session-token"] || bearer || "");
   if (!token) return null;
   const user = await getSessionUser(token);
   if (!user || user.banned) return null;
@@ -879,7 +898,9 @@ async function getMonitoringAdmin(req) {
 }
 
 async function isManagerRequest(req) {
-  const token = String(req.headers["x-session-token"] || "");
+  const authorization = String(req.headers.authorization || "");
+  const bearer = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+  const token = String(req.headers["x-session-token"] || bearer || "");
   if (!token) return false;
   const user = await getSessionUser(token);
   if (!user || user.banned) return false;
@@ -1428,6 +1449,7 @@ function formatUser(u) {
     banned: u.banned || false,
     activationCode: u.activation_code || null,
     employeeCode: u.employee_code || null,
+    deviceFingerprint: u.device_fingerprint || null,
     createdAt: u.created_at || 0,
     lastSeen: u.last_seen || 0,
     loginAttempts: Number(u.login_attempts) || 0,
@@ -1706,7 +1728,7 @@ app.use(cors({
   origin: "*",
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: [
-    "Content-Type","Authorization","x-session-token",
+    "Content-Type","Authorization","x-session-token","x-device-fingerprint",
     "x-admin-key","x-aplus-print-id","Accept","Cache-Control","X-Requested-With"
   ],
   exposedHeaders: ["x-session-token"],
@@ -1757,8 +1779,107 @@ app.use("/api/openrouter", rateLimit({
   legacyHeaders: false
 }));
 
-app.use(express.json({ limit: "100mb" }));
+app.use(express.json({
+  limit: "100mb",
+  verify: (req, _res, buf) => {
+    if (String(req.originalUrl || "").split("?")[0] === "/api/webhooks/salla") {
+      req.rawBody = Buffer.from(buf);
+    }
+  }
+}));
 app.use(express.urlencoded({ extended: true, limit: "100mb" }));
+
+function normalizeDeviceFingerprint(value) {
+  const fingerprint = String(value || "").trim();
+  return /^[A-Za-z0-9._:-]{16,128}$/.test(fingerprint) ? fingerprint : "";
+}
+
+let deviceLockSettingCache = { value: false, expiresAt: 0 };
+async function isDeviceLockEnabled() {
+  if (deviceLockSettingCache.expiresAt > Date.now()) return deviceLockSettingCache.value;
+  try {
+    const result = await db.query("SELECT value FROM settings WHERE key=$1", ["deviceLockEnabled"]);
+    const value = result.rows[0]?.value === true || String(result.rows[0]?.value || "").toLowerCase() === "true";
+    deviceLockSettingCache = { value, expiresAt: Date.now() + 30_000 };
+    return value;
+  } catch {
+    return false;
+  }
+}
+
+async function claimDeviceFingerprint(email, providedFingerprint, force = false) {
+  const normalizedEmail = String(email || "").trim().toLowerCase();
+  const fingerprint = normalizeDeviceFingerprint(providedFingerprint);
+  const result = await db.query(
+    "SELECT device_fingerprint,premium_expiry,is_admin,is_super_admin,is_moderator FROM users WHERE email=$1 AND deleted_at IS NULL",
+    [normalizedEmail]
+  );
+  const user = result.rows[0];
+  if (!user) return { ok: false, error: "user_not_found" };
+  if (user.is_admin || user.is_super_admin || user.is_moderator) return { ok: true, fingerprint: null };
+  let bound = String(user.device_fingerprint || "").trim();
+  const requiresLock = force || Number(user.premium_expiry) > Date.now() || !!bound || await isDeviceLockEnabled();
+  if (!requiresLock) return { ok: true, fingerprint: bound || null };
+  if (!fingerprint) return { ok: false, error: "missing" };
+  if (bound && bound !== fingerprint) return { ok: false, error: "mismatch" };
+  if (!bound) {
+    const claimed = await db.query(
+      "UPDATE users SET device_fingerprint=$1 WHERE email=$2 AND (device_fingerprint IS NULL OR TRIM(device_fingerprint)='') RETURNING device_fingerprint",
+      [fingerprint, normalizedEmail]
+    );
+    if (claimed.rows.length) bound = String(claimed.rows[0].device_fingerprint || "");
+    else {
+      const fresh = await db.query("SELECT device_fingerprint FROM users WHERE email=$1", [normalizedEmail]);
+      bound = String(fresh.rows[0]?.device_fingerprint || "");
+    }
+  }
+  if (bound !== fingerprint) return { ok: false, error: "mismatch" };
+  invalidateSessionCache(normalizedEmail);
+  return { ok: true, fingerprint: bound };
+}
+
+app.use(async (req, res, next) => {
+  const path = String(req.path || "");
+  if (!path.startsWith("/api/") ||
+      ["/api/auth/login", "/api/auth/register", "/api/auth/verify-email", "/api/auth/resend-verification", "/api/auth/logout", "/api/webhooks/salla"].includes(path)) {
+    return next();
+  }
+  const authorization = String(req.headers.authorization || "");
+  const bearer = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+  const token = String(req.headers["x-session-token"] || bearer || "");
+  if (!token) return next();
+  try {
+    const user = await getSessionUser(token);
+    if (!user || user.is_admin || user.is_super_admin || user.is_moderator) return next();
+    const requiresLock = Number(user.premium_expiry) > Date.now() || !!user.device_fingerprint || await isDeviceLockEnabled();
+    if (!requiresLock) return next();
+    const fingerprint = normalizeDeviceFingerprint(req.headers["x-device-fingerprint"]);
+    if (!fingerprint) {
+      return res.status(428).json({ ok: false, deviceLocked: true, msg: "تعذر التحقق من هذا الجهاز. أعد تسجيل الدخول." });
+    }
+    let bound = String(user.device_fingerprint || "").trim();
+    if (!bound) {
+      const claimed = await db.query(
+        "UPDATE users SET device_fingerprint=$1 WHERE email=$2 AND (device_fingerprint IS NULL OR TRIM(device_fingerprint)='') RETURNING device_fingerprint",
+        [fingerprint, user.email]
+      );
+      if (claimed.rows.length) {
+        bound = String(claimed.rows[0].device_fingerprint || "");
+        invalidateSessionCache(user.email);
+      } else {
+        const fresh = await db.query("SELECT device_fingerprint FROM users WHERE email=$1", [user.email]);
+        bound = String(fresh.rows[0]?.device_fingerprint || "");
+      }
+    }
+    if (bound && bound !== fingerprint) {
+      return res.status(403).json({ ok: false, deviceLocked: true, msg: "هذا الحساب مرتبط بجهاز آخر." });
+    }
+    next();
+  } catch (error) {
+    console.error("device lock check:", error?.message || error);
+    next();
+  }
+});
 
 // نموذج الطباعة اختياري للإجراءات العامة؛ عند إرفاق نموذج مفعّل يظل لمرة واحدة.
 app.use(async (req, res, next) => {
@@ -3206,6 +3327,21 @@ app.post("/api/auth/login", async (req, res) => {
       return res.json({ ok: false, msg: `كلمة المرور غير صحيحة. ${remaining} محاولة متبقية قبل القفل.` });
     }
 
+    const deviceClaim = await claimDeviceFingerprint(
+      norm,
+      req.body?.deviceFingerprint || req.headers["x-device-fingerprint"]
+    );
+    if (!deviceClaim.ok) {
+      return res.status(deviceClaim.error === "missing" ? 428 : 403).json({
+        ok: false,
+        deviceLocked: true,
+        msg: deviceClaim.error === "missing"
+          ? "تعذر التحقق من الجهاز. أعد المحاولة من التطبيق."
+          : "هذا الحساب مرتبط بجهاز آخر."
+      });
+    }
+    user.device_fingerprint = deviceClaim.fingerprint;
+
     // ❻ تسجيل دخول ناجح — إعادة ضبط العداد
     await db.query(
       "UPDATE users SET login_attempts=0, locked_until=0, last_seen=$1 WHERE email=$2",
@@ -3245,6 +3381,20 @@ app.post("/api/auth/verify-email", async (req, res) => {
 
     await db.query("UPDATE users SET email_verified=TRUE WHERE email=$1", [norm]);
     await db.query("UPDATE email_verification_tokens SET used=TRUE WHERE token=$1", [String(code).trim()]);
+    await activatePendingSallaOrders(norm);
+    const deviceClaim = await claimDeviceFingerprint(
+      norm,
+      req.body?.deviceFingerprint || req.headers["x-device-fingerprint"]
+    );
+    if (!deviceClaim.ok) {
+      return res.status(deviceClaim.error === "missing" ? 428 : 403).json({
+        ok: false,
+        deviceLocked: true,
+        msg: deviceClaim.error === "missing"
+          ? "تعذر التحقق من الجهاز. أعد المحاولة من التطبيق."
+          : "هذا الحساب مرتبط بجهاز آخر."
+      });
+    }
 
     const token = generateToken();
     await db.query(
@@ -3773,7 +3923,7 @@ app.delete("/api/feedback/:id", async (req, res) => {
 // ══════════════════════════════════════════════
 // إعدادات آمنة للواجهة العامة فقط — لا تُرجع مفاتيح API أو بيانات الإدارة.
 const PUBLIC_SETTING_KEYS = new Set([
-  "systemName", "primaryColor", "social_links", "sala_store_url",
+   "systemName", "primaryColor", "social_links", "sala_store_url", "salla_product_id",
   "adsEnabled", "servicesOrder", "deletedServices", "screenBanners", "socialFooterText",
   "svcSettings", "subscriptionPrice", "allowRegistration",
   "welcomeMessage", "allFree", "allFreeStamp", "motivationalQuotes"
@@ -3790,6 +3940,248 @@ app.get("/api/public/settings", async (_req, res) => {
     res.json(result);
   } catch {
     res.json({});
+  }
+});
+
+function sallaProductIdFromUrl(value) {
+  try {
+    const url = new URL(String(value || ""), "https://salla.invalid");
+    const queryId = url.searchParams.get("product_id") || url.searchParams.get("productId") || url.searchParams.get("id");
+    if (queryId && /^\d+$/.test(queryId)) return queryId;
+    const matches = url.pathname.match(/(?:^|\/)(\d+)(?=\/|$)/g) || [];
+    return matches.length ? matches[matches.length - 1].replace(/\D/g, "") : "";
+  } catch {
+    return "";
+  }
+}
+
+function sallaUrlPath(value) {
+  try {
+    return new URL(String(value || ""), "https://salla.invalid").pathname.toLowerCase().replace(/\/+$/, "");
+  } catch {
+    return "";
+  }
+}
+
+function sallaOrderHasProduct(order, configuredUrl, configuredProductId = "") {
+  const targetUrl = String(configuredUrl || "").trim();
+  if (!targetUrl) return false;
+  const targetId = String(configuredProductId || sallaProductIdFromUrl(targetUrl)).trim();
+  const targetPath = sallaUrlPath(targetUrl);
+  const items = Array.isArray(order?.items) ? order.items : Array.isArray(order?.data?.items) ? order.data.items : [];
+  return items.some((item) => {
+    const product = item?.product && typeof item.product === "object" ? item.product : {};
+    const ids = [item?.product_id, item?.productId, product.id, product.product_id, product.productId]
+      .filter((value) => value !== undefined && value !== null)
+      .map(String);
+    if (targetId && ids.includes(targetId)) return true;
+    const urls = [item?.url, item?.product_url, item?.permalink, product.url, product.permalink, product.product_url]
+      .filter((value) => typeof value === "string" && value.trim());
+    return urls.some((value) => {
+      const itemId = sallaProductIdFromUrl(value);
+      if (targetId && itemId && targetId === itemId) return true;
+      return !!targetPath && sallaUrlPath(value) === targetPath;
+    });
+  });
+}
+
+function sallaOrderIsPaid(order, payload) {
+  if (order?.is_pending_payment === true || order?.payment?.is_pending === true) return false;
+  const payment = order?.payment_status?.slug || order?.payment_status?.name ||
+    order?.payment_status || order?.payment?.status?.slug || order?.payment?.status?.name ||
+    order?.payment?.status || payload?.data?.payment_status || "";
+  const paymentText = String(payment).toLowerCase();
+  if (/refund|cancel|fail|pending|unpaid|غير مدفوع|ملغي|مسترد/.test(paymentText)) return false;
+  if (/paid|success|complete|مدفوع|مكتمل/.test(paymentText)) return true;
+  const statusText = [
+    order?.status?.slug,
+    order?.status?.name,
+    typeof order?.status === "string" ? order.status : "",
+    payload?.data?.status
+  ].filter(Boolean).join(" ").toLowerCase();
+  if (/refund|cancel|fail|pending|unpaid|قيد الانتظار|ملغي|مسترد/.test(statusText)) return false;
+  return /paid|success|complete|مدفوع|مكتمل/.test(statusText);
+}
+
+async function finalizeSallaOrder(orderId, productKey) {
+  const result = await withDbTransaction(async (client) => {
+    const activationResult = await client.query(
+      "SELECT * FROM salla_order_activations WHERE order_id=$1 AND product_key=$2 FOR UPDATE",
+      [String(orderId), String(productKey)]
+    );
+    const activation = activationResult.rows[0];
+    if (!activation || activation.status === "activated") return { status: activation?.status || "missing" };
+    const userResult = await client.query(
+      "SELECT * FROM users WHERE LOWER(email)=LOWER($1) AND deleted_at IS NULL FOR UPDATE",
+      [activation.customer_email]
+    );
+    const user = userResult.rows[0];
+    if (!user || (!user.email_verified && !user.is_admin && !user.is_super_admin)) return { status: "pending" };
+    const now = Date.now();
+    if (activation.product_type === "premium") {
+      const code = "APLUS-" + randomBytes(6).toString("hex").toUpperCase();
+      const expiry = Math.max(now, Number(user.premium_expiry) || 0) + 30 * 86_400_000;
+      await client.query(
+        `INSERT INTO codes (id,code,type,duration_days,max_uses,used_count,used_by,active,created_at,expires_at,label)
+         VALUES ($1,$2,'premium',30,1,1,$3,TRUE,$4,$5,$6)`,
+        [randomBytes(12).toString("hex"), code, JSON.stringify([user.email]), now, expiry, `Salla order ${String(orderId).slice(0, 80)}`]
+      );
+      await client.query(
+        "UPDATE users SET premium_expiry=$1,activation_code=$2 WHERE email=$3",
+        [expiry, code, user.email]
+      );
+      await client.query(
+        `INSERT INTO notifications (id,user_email,message,type,created_at)
+         VALUES ($1,$2,$3,'success',$4)`,
+        [randomBytes(8).toString("hex"), user.email, "تم تفعيل اشتراكك تلقائياً بعد تأكيد طلب سلة.", now]
+      );
+      await client.query(
+        `UPDATE salla_order_activations SET status='activated',activation_code=$1,activated_at=$2
+         WHERE order_id=$3 AND product_key=$4`,
+        [code, now, String(orderId), String(productKey)]
+      );
+      return { status: "activated", type: "premium", email: user.email, premiumExpiry: expiry, code };
+    }
+    if (activation.product_type === "tutor") {
+      const tutorResult = await client.query("SELECT * FROM private_tutors WHERE id=$1 LIMIT 1", [activation.tutor_id]);
+      if (!tutorResult.rows.length) return { status: "pending" };
+      const tutor = tutorResult.rows[0];
+      const plan = activation.plan === "month" ? "month" : "lesson";
+      let expiresAt = 0;
+      let lessonsRemaining = 0;
+      if (plan === "month") {
+        const current = await client.query(
+          `SELECT COALESCE(MAX(expires_at),0) AS expires_at FROM private_tutor_payments
+           WHERE tutor_id=$1 AND student_email=$2 AND plan='month' AND status='paid'`,
+          [tutor.id, user.email.toLowerCase()]
+        );
+        expiresAt = Math.max(now, Number(current.rows[0]?.expires_at) || 0) + 30 * 86_400_000;
+      } else {
+        lessonsRemaining = Math.max(1, Number(activation.lessons) || 1);
+        expiresAt = now + 90 * 86_400_000;
+      }
+      const transactionNo = `SALLA-${String(orderId).slice(0, 100)}-${String(productKey).replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80)}`;
+      await client.query(
+        `INSERT INTO private_tutor_payments
+         (id,transaction_no,order_number,tutor_id,student_email,plan,amount,status,lessons_remaining,expires_at,paid_at,created_at)
+         VALUES ($1,$2,$2,$3,$4,$5,$6,'paid',$7,$8,$9,$9)
+         ON CONFLICT (transaction_no) DO NOTHING`,
+        [randomBytes(12).toString("hex"), transactionNo, tutor.id, user.email.toLowerCase(), plan,
+          Number(activation.amount) || 0, lessonsRemaining, expiresAt, now]
+      );
+      await client.query(
+        `UPDATE salla_order_activations SET status='activated',activated_at=$1
+         WHERE order_id=$2 AND product_key=$3`,
+        [now, String(orderId), String(productKey)]
+      );
+      return { status: "activated", type: "tutor", email: user.email, tutorId: tutor.id };
+    }
+    return { status: "ignored" };
+  });
+  if (result.status === "activated") {
+    invalidateSessionCache(result.email);
+    if (result.type === "premium") {
+      broadcastEvent({ type: "subscription_updated", email: result.email, premiumExpiry: result.premiumExpiry });
+      broadcastEvent({ type: "users_updated" });
+    } else {
+      broadcastEvent({ type: "private_tutor_payment", tutorId: result.tutorId, email: result.email });
+    }
+  }
+  return result;
+}
+
+async function activatePendingSallaOrders(email) {
+  const normalizedEmail = String(email || "").trim().toLowerCase();
+  if (!normalizedEmail) return;
+  const pending = await db.query(
+    "SELECT order_id,product_key FROM salla_order_activations WHERE LOWER(customer_email)=LOWER($1) AND status='pending' ORDER BY created_at ASC",
+    [normalizedEmail]
+  );
+  for (const activation of pending.rows) {
+    await finalizeSallaOrder(activation.order_id, activation.product_key);
+  }
+}
+
+app.post("/api/webhooks/salla", async (req, res) => {
+  try {
+    await dbInitPromise;
+    if (dbInitError) return res.status(503).json({ ok: false });
+    const secret = String(process.env.SALLA_WEBHOOK_SECRET || "");
+    const strategy = String(req.headers["x-salla-security-strategy"] || "signature").toLowerCase();
+    const signature = String(req.headers["x-salla-signature"] || "").replace(/^sha256=/i, "").trim();
+    if (!secret) return res.status(503).json({ ok: false, msg: "Salla webhook secret is not configured" });
+    if (strategy !== "signature" || !signature || !/^[a-f0-9]{64}$/i.test(signature)) {
+      return res.status(401).json({ ok: false });
+    }
+    const candidates = [];
+    if (Buffer.isBuffer(req.rawBody)) candidates.push(req.rawBody);
+    candidates.push(Buffer.from(JSON.stringify(req.body || {})));
+    const received = Buffer.from(signature, "hex");
+    const valid = candidates.some((body) => {
+      const expected = createHmac("sha256", secret).update(body).digest();
+      return expected.length === received.length && timingSafeEqual(expected, received);
+    });
+    if (!valid) return res.status(401).json({ ok: false });
+
+    const payload = req.body || {};
+    const event = String(payload.event || "").toLowerCase();
+    if (!["order.payment.updated", "order.status.updated", "order.updated"].includes(event)) {
+      return res.json({ ok: true, ignored: true });
+    }
+    const order = payload?.data?.order || payload?.data || payload?.order || payload;
+    if (!sallaOrderIsPaid(order, payload)) return res.json({ ok: true, pending: true });
+    const orderId = String(order.id || order.order_id || payload?.data?.order_id ||
+      (event === "order.payment.updated" ? payload?.data?.id : "") || "").trim();
+    const customerEmail = String(
+      order?.customer?.email || order?.customer_email || order?.user?.email ||
+      order?.email || payload?.data?.customer?.email || ""
+    ).trim().toLowerCase();
+    if (!orderId || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(customerEmail)) {
+      return res.status(400).json({ ok: false, msg: "Order ID or customer email is missing" });
+    }
+    const totalValue = order?.amounts?.total?.amount ?? order?.amounts?.total?.value ??
+      order?.amounts?.total ?? order?.total?.amount ?? order?.total_amount ?? 0;
+    const amount = Number(String(totalValue).replace(/[^\d.-]/g, "")) || 0;
+    const matches = [];
+    const store = await db.query("SELECT value FROM settings WHERE key=$1", ["sala_store_url"]);
+    const productIdSetting = await db.query("SELECT value FROM settings WHERE key=$1", ["salla_product_id"]);
+    const storeUrl = typeof store.rows[0]?.value === "string" ? store.rows[0].value.trim() : "";
+    const productId = String(productIdSetting.rows[0]?.value || "").trim();
+    if (storeUrl && sallaOrderHasProduct(order, storeUrl, productId)) {
+      matches.push({ productKey: "premium", productType: "premium", tutorId: null, plan: null, lessons: 0 });
+    }
+    const tutors = await db.query(
+      "SELECT id,daily_salla_url,monthly_salla_url,package_salla_url,salla_url,package_lessons,lesson_price FROM private_tutors"
+    );
+    for (const tutor of tutors.rows) {
+      const dailyUrl = String(tutor.daily_salla_url || "").trim();
+      const monthlyUrl = String(tutor.monthly_salla_url || (!dailyUrl ? tutor.salla_url : "") || "").trim();
+      const packageUrl = String(tutor.package_salla_url || "").trim();
+      if (dailyUrl && sallaOrderHasProduct(order, dailyUrl)) {
+        matches.push({ productKey: `tutor:${tutor.id}:lesson`, productType: "tutor", tutorId: tutor.id, plan: "lesson", lessons: 1 });
+      }
+      if (monthlyUrl && sallaOrderHasProduct(order, monthlyUrl)) {
+        matches.push({ productKey: `tutor:${tutor.id}:month`, productType: "tutor", tutorId: tutor.id, plan: "month", lessons: 0 });
+      }
+      if (packageUrl && sallaOrderHasProduct(order, packageUrl)) {
+        matches.push({ productKey: `tutor:${tutor.id}:package`, productType: "tutor", tutorId: tutor.id, plan: "lesson", lessons: Math.max(1, Number(tutor.package_lessons) || 10) });
+      }
+    }
+    if (!matches.length) return res.json({ ok: true, ignored: true });
+    for (const match of matches) {
+      await db.query(
+        `INSERT INTO salla_order_activations
+         (order_id,product_key,customer_email,product_type,tutor_id,plan,lessons,amount,status,created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9)
+         ON CONFLICT (order_id,product_key) DO NOTHING`,
+        [orderId, match.productKey, customerEmail, match.productType, match.tutorId, match.plan, match.lessons, amount, Date.now()]
+      );
+      await finalizeSallaOrder(orderId, match.productKey);
+    }
+    return res.json({ ok: true, matched: matches.length });
+  } catch (error) {
+    console.error("Salla webhook:", error?.message || error);
+    return res.status(500).json({ ok: false });
   }
 });
 
@@ -3816,6 +4208,35 @@ app.get("/api/public/salla-checkout", async (_req, res) => {
   }
 });
 
+app.post("/api/payment/salla/start", async (req, res) => {
+  try {
+    await dbInitPromise;
+    if (dbInitError) return res.status(503).json({ ok: false, msg: "قاعدة البيانات غير جاهزة" });
+    const user = await getSessionUser(req.headers["x-session-token"]);
+    if (!user) return res.status(401).json({ ok: false, msg: "سجّل الدخول أولاً" });
+    const configured = await db.query("SELECT value FROM settings WHERE key=$1", ["sala_store_url"]);
+    const storeUrl = typeof configured.rows[0]?.value === "string" ? configured.rows[0].value.trim() : "";
+    let checkoutUrl;
+    try { checkoutUrl = new URL(storeUrl); } catch { checkoutUrl = null; }
+    if (!checkoutUrl || checkoutUrl.protocol !== "https:") {
+      return res.status(400).json({ ok: false, msg: "لم يتم ضبط رابط منتج سلة من لوحة التحكم" });
+    }
+    const fingerprint = req.body?.deviceFingerprint || req.headers["x-device-fingerprint"];
+    const claim = await claimDeviceFingerprint(user.email, fingerprint, true);
+    if (!claim.ok) {
+      return res.status(claim.error === "missing" ? 428 : 403).json({
+        ok: false,
+        deviceLocked: true,
+        msg: claim.error === "missing" ? "تعذر التحقق من الجهاز" : "الحساب مرتبط بجهاز آخر"
+      });
+    }
+    return res.json({ ok: true, url: checkoutUrl.href });
+  } catch (error) {
+    console.error("Salla checkout start:", error?.message || error);
+    return res.status(500).json({ ok: false, msg: "تعذر بدء الشراء عبر سلة" });
+  }
+});
+
 app.get("/api/settings", async (req, res) => {
   try {
     if (!(await isAdminRequest(req))) return res.status(403).json({ error: "forbidden" });
@@ -3834,6 +4255,7 @@ app.post("/api/settings", async (req, res) => {
       "INSERT INTO settings (key,value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=$2",
       [key, JSON.stringify(value)]
     );
+    if (key === "deviceLockEnabled") deviceLockSettingCache.expiresAt = 0;
     broadcastEvent({ type: "settings_updated", key, value });
     res.json({ ok: true });
   } catch { res.status(500).json({ error: "server error" }); }
@@ -3851,6 +4273,7 @@ app.put("/api/settings", async (req, res) => {
         [k, JSON.stringify(v)]
       );
     }
+    if (Object.prototype.hasOwnProperty.call(body, "deviceLockEnabled")) deviceLockSettingCache.expiresAt = 0;
     broadcastEvent({ type: "settings_updated" });
     res.json({ ok: true });
   } catch { res.status(500).json({ error: "server error" }); }
@@ -4094,6 +4517,15 @@ app.patch("/api/users/:email", async (req, res) => {
       add("premium_expiry", Math.trunc(expiry));
     }
     if (typeof body.activationCode !== "undefined") add("activation_code", body.activationCode ? String(body.activationCode).slice(0, 200) : null);
+    if (typeof body.deviceFingerprint !== "undefined") {
+      if (body.deviceFingerprint === null || body.deviceFingerprint === "") {
+        add("device_fingerprint", null);
+      } else {
+        const fingerprint = normalizeDeviceFingerprint(body.deviceFingerprint);
+        if (!fingerprint) return res.status(400).json({ ok: false, msg: "بصمة الجهاز غير صحيحة" });
+        add("device_fingerprint", fingerprint);
+      }
+    }
     if (typeof body.employeeCode !== "undefined") {
       const employeeCode = String(body.employeeCode || "").trim();
       if (!/^\d{4}$/.test(employeeCode)) {
@@ -7064,6 +7496,7 @@ function fatoraPaymentIsValid(payment, expected) {
 }
 
 app.post("/api/payment/fatora/create", async (req, res) => {
+  return res.status(410).json({ ok: false, msg: "نظام الدفع عبر سلة فقط" });
   let orderId = "";
   try {
     const user = await getSessionUser(req.headers["x-session-token"]);
@@ -7349,6 +7782,7 @@ app.get("/api/payment/tap/inline-config", async (req, res) => {
 });
 
 app.post("/api/payment/tap/create", async (req, res) => {
+  return res.status(410).json({ ok: false, msg: "نظام الدفع عبر سلة فقط" });
   let orderId = "";
   try {
     const user = await getSessionUser(req.headers["x-session-token"]);
@@ -7988,6 +8422,7 @@ app.get("/api/private-tutors/:id/payment-options", async (req, res) => {
 });
 
 app.post("/api/private-tutors/:id/payment/create", async (req, res) => {
+  return res.status(410).json({ ok: false, msg: "نظام الدفع عبر سلة فقط" });
   try {
     const user = await privateTutorUser(req);
     if (!user) return res.status(401).json({ ok: false, msg: "سجل الدخول أولاً" });
@@ -8100,6 +8535,7 @@ app.post("/api/private-tutors/:id/payment/confirm", async (req, res) => {
 });
 
 app.post("/api/private-tutors/:id/payment/tap/create", async (req, res) => {
+  return res.status(410).json({ ok: false, msg: "نظام الدفع عبر سلة فقط" });
   let orderNumber = "";
   try {
     const user = await privateTutorUser(req);
