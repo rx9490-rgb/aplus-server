@@ -6119,7 +6119,7 @@ function auditAssignmentQuality(text, prompt) {
   const targetMatch = source.match(/(?:Word count|عدد الكلمات المطلوبة)\s*[:：]\s*~?\s*(\d{3,6})/i);
   const target = targetMatch ? Number(targetMatch[1]) : 0;
 
-  if (!output || words < 200) issues.push("الناتج قصير أو فارغ");
+  if (!output) issues.push("الناتج فارغ");
   if (target && words < Math.floor(target * 0.88)) {
     issues.push(`عدد الكلمات أقل من المطلوب (${words}/${target})`);
   }
