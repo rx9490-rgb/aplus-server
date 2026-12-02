@@ -15588,6 +15588,15 @@ function _runAiQueued(task){
 function _setBackendAIBase(url){_backendAIBase=url||'';}
 // إيجاد رابط الخادم الخلفي تلقائياً
 (function(){try{var api=typeof _authAPI==='function'?_authAPI():localStorage.getItem('auth_api_url')||'';if(api)_backendAIBase=api;}catch(e){}})();
+window._aplusLastAIError=null;
+function _aplusNewAIRequestId(){
+  try{if(window.crypto&&typeof window.crypto.randomUUID==='function')return window.crypto.randomUUID();}
+  catch(_){}
+  return 'ai-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,12);
+}
+function _aplusAITrace(event,details){
+  try{console.info('[AI_DIAG]',Object.assign({event:event},details||{}));}catch(_){}
+}
 // استدعاء AI عبر الخادم الخلفي (آمن)
 async function callBackendAIForDosage(prompt,systemPrompt,maxTokens=700){
   return await callBackendAI('gemini',prompt,systemPrompt,maxTokens,'dosage');
@@ -15606,35 +15615,47 @@ function _runSingleAiRequest(key, task) {
 }
 async function callBackendAI(provider,prompt,systemPrompt,maxTokens,task){
   if(!_backendAIBase){
+    window._aplusLastAIError={route:'/api/ai/call',error:'no_backend',statusCode:0};
+    _aplusAITrace('client_preflight_failed',{route:'/api/ai/call',reason:'no_backend'});
     var _missingServiceId=window._aplusCurrentServiceId?window._aplusCurrentServiceId(task):'';
     if(_missingServiceId&&window._aplusTrackServiceRequest)window._aplusTrackServiceRequest(_missingServiceId,'failure',0);
     return null;
   }
   var _tok=localStorage.getItem('_aplus_session_token')||'';
   var _requestLanguage=_aplusResolveAIOutputLanguage(prompt,systemPrompt);
+  var _requestId=_aplusNewAIRequestId();
   var _dedupeKey=JSON.stringify([_backendAIBase,_tok,provider,prompt,systemPrompt,maxTokens,_requestLanguage,task||'']);
   return _runSingleAiRequest(_dedupeKey,function(){return _runAiQueued(async function(){
     try{
-      var _h={'Content-Type':'application/json'};
+      var _h={'Content-Type':'application/json','x-request-id':_requestId};
       if(_tok)_h['x-session-token']=_tok;
       var _serviceId=window._aplusCurrentServiceId?window._aplusCurrentServiceId(task):'';
       var _serviceStartedAt=Date.now();
+      _aplusAITrace('client_dispatch',{requestId:_requestId,route:'/api/ai/call',promptChars:String(prompt||'').length,systemPromptChars:String(systemPrompt||'').length,task:task||'general'});
       var r=await fetch(_backendAIBase+'/ai/call',{method:'POST',headers:_h,body:JSON.stringify({provider,prompt,systemPrompt,maxTokens,language:_requestLanguage,task:task||undefined}),signal:AbortSignal.timeout(120000)});
+      _aplusAITrace('client_response',{requestId:_requestId,route:'/api/ai/call',statusCode:r.status,ok:r.ok});
       if(!r.ok){
         if(_serviceId&&window._aplusTrackServiceRequest)window._aplusTrackServiceRequest(_serviceId,'failure',Date.now()-_serviceStartedAt);
         var _d=await r.json().catch(function(){return{};});
-        var _why=String(_d.error||r.status);
+        var _why='HTTP '+r.status+' — '+String(_d.error||_d.message||'request_failed');
         if(_d.detail)_why+=' — '+String(_d.detail);
+        if(_d.requestId)_why+=' — requestId: '+String(_d.requestId);
+        window._aplusLastAIError={route:'/api/ai/call',requestId:_d.requestId||_requestId,statusCode:r.status,error:String(_d.error||'request_failed'),detail:String(_d.detail||_d.message||'')};
         showGroqError('❌ <strong>فشل طلب الذكاء الاصطناعي:</strong> '+escapeHtml(_why));
         return null;
       }
       var d=await r.json();
       var _serviceSucceeded=!!(d&&d.ok&&(d.text||d.content));
       if(_serviceId&&window._aplusTrackServiceRequest)window._aplusTrackServiceRequest(_serviceId,_serviceSucceeded?'success':'failure',Date.now()-_serviceStartedAt);
+      if(_serviceSucceeded)window._aplusLastAIError=null;
+      else window._aplusLastAIError={route:'/api/ai/call',requestId:_requestId,statusCode:r.status,error:'empty_response',detail:''};
       return _serviceSucceeded?(d.text||d.content||null):null;
     }catch(e){
       if(_serviceId&&window._aplusTrackServiceRequest)window._aplusTrackServiceRequest(_serviceId,'failure',Date.now()-_serviceStartedAt);
-      showGroqError('🌐 <strong>تعذر الاتصال بالسيرفر:</strong> '+escapeHtml(String(e.message||e.name||'network')));
+      var _networkDetail=String(e.message||e.name||'network');
+      window._aplusLastAIError={route:'/api/ai/call',requestId:_requestId,statusCode:0,error:'network',detail:_networkDetail};
+      _aplusAITrace('client_network_error',{requestId:_requestId,route:'/api/ai/call',detail:_networkDetail});
+      showGroqError('🌐 <strong>تعذر الاتصال بالسيرفر:</strong> '+escapeHtml(_networkDetail)+' — requestId: '+escapeHtml(_requestId));
       return null;
     }
   });});
@@ -15642,6 +15663,8 @@ async function callBackendAI(provider,prompt,systemPrompt,maxTokens,task){
 // بث SSE عبر الخادم الخلفي
 async function callBackendAIStream(provider,prompt,systemPrompt,maxTokens,onChunk,onDone,onError){
   if(!_backendAIBase){
+    window._aplusLastAIError={route:'/api/openrouter/stream',error:'no_backend',statusCode:0};
+    _aplusAITrace('client_preflight_failed',{route:'/api/openrouter/stream',reason:'no_backend'});
     var _missingStreamService=window._aplusCurrentServiceId?window._aplusCurrentServiceId():'';
     if(_missingStreamService&&window._aplusTrackServiceRequest)window._aplusTrackServiceRequest(_missingStreamService,'failure',0);
     onError&&onError('no_backend');return;
@@ -15649,21 +15672,28 @@ async function callBackendAIStream(provider,prompt,systemPrompt,maxTokens,onChun
   return _runAiQueued(async function(){
    var _serviceId=window._aplusCurrentServiceId?window._aplusCurrentServiceId():'';
    var _serviceStartedAt=Date.now(),_serviceTracked=false;
+    var _requestId=_aplusNewAIRequestId();
    var _trackStream=function(outcome){
      if(_serviceTracked)return;
      _serviceTracked=true;
      if(_serviceId&&window._aplusTrackServiceRequest)window._aplusTrackServiceRequest(_serviceId,outcome,Date.now()-_serviceStartedAt);
    };
    try{
-    var _streamHeaders={'Content-Type':'application/json','Accept':'text/event-stream'};
+     var _streamHeaders={'Content-Type':'application/json','Accept':'text/event-stream','x-request-id':_requestId};
     var _streamToken=localStorage.getItem('_aplus_session_token');
     if(_streamToken)_streamHeaders['x-session-token']=_streamToken;
     var _requestLanguage=_aplusResolveAIOutputLanguage(prompt,systemPrompt);
+     _aplusAITrace('client_dispatch',{requestId:_requestId,route:'/api/openrouter/stream',promptChars:String(prompt||'').length,systemPromptChars:String(systemPrompt||'').length});
     var r=await fetch(_backendAIBase+'/openrouter/stream',{method:'POST',headers:_streamHeaders,body:JSON.stringify({prompt,systemPrompt,maxTokens,language:_requestLanguage}),signal:AbortSignal.timeout(95000)});
+     _aplusAITrace('client_response',{requestId:_requestId,route:'/api/openrouter/stream',statusCode:r.status,ok:r.ok});
     if(!r.ok){
        _trackStream('failure');
       var _errBody=await r.json().catch(function(){return{};});
-      onError&&onError(_errBody.error?String(_errBody.error)+( _errBody.detail?': '+String(_errBody.detail):''):String(r.status));
+       var _streamWhy='HTTP '+r.status+' — '+String(_errBody.error||_errBody.message||'request_failed');
+       if(_errBody.detail)_streamWhy+=' — '+String(_errBody.detail);
+       if(_errBody.requestId)_streamWhy+=' — requestId: '+String(_errBody.requestId);
+       window._aplusLastAIError={route:'/api/openrouter/stream',requestId:_errBody.requestId||_requestId,statusCode:r.status,error:String(_errBody.error||'request_failed'),detail:String(_errBody.detail||'')};
+       onError&&onError(_streamWhy);
       return;
     }
     var reader=r.body.getReader();var decoder=new TextDecoder();var fullText='';
@@ -15679,7 +15709,14 @@ async function callBackendAIStream(provider,prompt,systemPrompt,maxTokens,onChun
         var data=ln.slice(5).trim();
         try{
           var j=JSON.parse(data);
-          if(j.error){_trackStream('failure');onError&&onError(j.detail?String(j.error)+': '+String(j.detail):String(j.error));return;}
+           if(j.error){
+             _trackStream('failure');
+             var _eventWhy='HTTP '+String(j.statusCode||502)+' — '+String(j.error);
+             if(j.detail)_eventWhy+=' — '+String(j.detail);
+             if(j.requestId)_eventWhy+=' — requestId: '+String(j.requestId);
+             window._aplusLastAIError={route:'/api/openrouter/stream',requestId:j.requestId||_requestId,statusCode:Number(j.statusCode)||502,error:String(j.error),detail:String(j.detail||'')};
+             onError&&onError(_eventWhy);return;
+           }
           if(j.text){fullText+=j.text;onChunk&&onChunk(j.text,fullText);}
           if(j.msg==='done'){_trackStream(fullText?'success':'failure');onDone&&onDone(fullText);return;}
         }catch(e){}
@@ -15690,17 +15727,27 @@ async function callBackendAIStream(provider,prompt,systemPrompt,maxTokens,onChun
        if(_lastLine.indexOf('data:')===0){
          try{
            var _lastData=JSON.parse(_lastLine.slice(5).trim());
-            if(_lastData.error){_trackStream('failure');onError&&onError(String(_lastData.error));return;}
+             if(_lastData.error){
+               _trackStream('failure');
+               var _lastWhy='HTTP '+String(_lastData.statusCode||502)+' — '+String(_lastData.error);
+               if(_lastData.detail)_lastWhy+=' — '+String(_lastData.detail);
+               if(_lastData.requestId)_lastWhy+=' — requestId: '+String(_lastData.requestId);
+               window._aplusLastAIError={route:'/api/openrouter/stream',requestId:_lastData.requestId||_requestId,statusCode:Number(_lastData.statusCode)||502,error:String(_lastData.error),detail:String(_lastData.detail||'')};
+               onError&&onError(_lastWhy);return;
+             }
            if(_lastData.text){fullText+=_lastData.text;onChunk&&onChunk(_lastData.text,fullText);}
             if(_lastData.msg==='done'){_trackStream(fullText?'success':'failure');onDone&&onDone(fullText);return;}
          }catch(e){}
        }
      }
       _trackStream(fullText?'success':'failure');
+      if(fullText)window._aplusLastAIError=null;
      onDone&&onDone(fullText);
    }catch(e){
       _trackStream('failure');
      var _streamErr=String(e&&e.message||e&&e.name||'network').toLowerCase();
+      window._aplusLastAIError={route:'/api/openrouter/stream',requestId:_requestId,statusCode:0,error:'network',detail:String(e&&e.message||e&&e.name||'network')};
+      _aplusAITrace('client_network_error',{requestId:_requestId,route:'/api/openrouter/stream',detail:String(e&&e.message||e&&e.name||'network')});
      onError&&onError(_streamErr.indexOf('abort')!==-1||_streamErr.indexOf('timeout')!==-1?'timeout':'network');
    }
   });
@@ -15767,6 +15814,8 @@ function checkRateLimit(){
 
 const MAX_PROMPT_CHARS = 60000;
 const GEMINI_MAX_CHARS = 60000;
+// اترك مساحة لتعليمات الخدمة حتى لا يتجاوز النص النهائي حد السيرفر 60 ألف حرف.
+const AI_FILE_CONTENT_CHAR_LIMIT = Math.max(10000, Math.min(45000, MAX_PROMPT_CHARS - 15000));
 function _isAdminUser(){return currentUser&&(currentUser.isAdmin||currentUser.isSuperAdmin||currentUser.isModerator||currentUser.email===ADMIN_EMAIL);}
 
 function showGroqError(msg){
@@ -16955,6 +17004,7 @@ if(document.getElementById('uploadArea'))document.getElementById('uploadArea').o
   async function _handleFileChange(e){
     var file=e.target.files&&e.target.files[0];
     if(!file)return;
+    _aplusAITrace('file_selected',{flow:'library',fileType:String(file.type||'unknown').slice(0,80),fileBytes:Number(file.size)||0});
     if(_isImageFile(file)){
       e.target.value='';
       await _uploadImgAsFile(file);
@@ -16967,9 +17017,11 @@ if(document.getElementById('uploadArea'))document.getElementById('uploadArea').o
       var isPdf=_isPdfFile(file);
       var isPowerPoint=_isPowerPointFile(file);
       var text=isPdf?await parsePdf(file):isWord?await _readWordText(file):isPowerPoint?await _readPowerPointText(file):await file.text();
+      _aplusAITrace('file_parsed',{flow:'library',fileType:String(file.type||'unknown').slice(0,80),textChars:String(text||'').length});
       if(!text||text.trim().length<5){showNotification('❌ الملف فارغ أو لا يحتوي على نص قابل للاستخراج','#dc2626');}
       else{await addFile(file.name,text);}
     }catch(err){
+      _aplusAITrace('file_parse_failed',{flow:'library',detail:String(err&&err.message||err||'unknown')});
       showNotification('❌ '+( err.message||'فشل قراءة الملف'),'#dc2626');
       console.error('[A+] file upload error:',err);
     }
@@ -20472,24 +20524,45 @@ let currentImageData=null;
 
 async function callGroqVision(imageBase64,prompt,maxTokens=12000){
   /* أولاً: جرّب السيرفر الخلفي (OpenRouter + Gemini 2.0 Flash — الأسرع) */
+  var _visionRequestId=_aplusNewAIRequestId();
+  var _visionImages=Array.isArray(imageBase64)?imageBase64:[imageBase64];
+  var _visionChars=_visionImages.reduce(function(total,image){return total+(typeof image==='string'?image.length:0);},0);
   try{
     showAiLoader();
-    var _visionHeaders={'Content-Type':'application/json'};
+    var _visionHeaders={'Content-Type':'application/json','x-request-id':_visionRequestId};
     var _visionToken=localStorage.getItem('_aplus_session_token');
     if(_visionToken)_visionHeaders['x-session-token']=_visionToken;
+    _aplusAITrace('client_dispatch',{requestId:_visionRequestId,route:'/api/openrouter/vision',promptChars:String(prompt||'').length,imageCount:_visionImages.length,imageChars:_visionChars});
     var _vr=await fetch((_authAPI? _authAPI() : window.location.origin+'/api')+'/openrouter/vision',{
       method:'POST',
       headers:_visionHeaders,
        body:JSON.stringify({imageBase64:imageBase64,prompt:prompt,maxTokens:maxTokens||12000}),
       signal:AbortSignal.timeout(70000)
     });
+    _aplusAITrace('client_response',{requestId:_visionRequestId,route:'/api/openrouter/vision',statusCode:_vr.status,ok:_vr.ok});
     if(_vr.ok){
       var _vd=await _vr.json();
-      if(_vd&&_vd.ok&&_vd.content){hideAiLoader();return _vd.content;}
+      if(_vd&&_vd.ok&&_vd.content){hideAiLoader();window._aplusLastAIError=null;return _vd.content;}
+      window._aplusLastAIError={route:'/api/openrouter/vision',requestId:_visionRequestId,statusCode:_vr.status,error:String(_vd&&_vd.error||'empty_response'),detail:String(_vd&&_vd.detail||'')};
+      showGroqError('❌ <strong>فشل تحليل الملف:</strong> '+escapeHtml('HTTP '+_vr.status+' — '+String(_vd&&_vd.error||'empty_response')+( _vd&&_vd.detail?' — '+_vd.detail:'' )+' — requestId: '+_visionRequestId));
+    }else{
+      var _visionErr=await _vr.json().catch(function(){return{};});
+      var _visionWhy='HTTP '+_vr.status+' — '+String(_visionErr.error||_visionErr.message||'request_failed');
+      if(_visionErr.detail)_visionWhy+=' — '+String(_visionErr.detail);
+      if(_visionErr.requestId)_visionWhy+=' — requestId: '+String(_visionErr.requestId);
+      window._aplusLastAIError={route:'/api/openrouter/vision',requestId:_visionErr.requestId||_visionRequestId,statusCode:_vr.status,error:String(_visionErr.error||'request_failed'),detail:String(_visionErr.detail||'')};
+      _aplusAITrace('client_request_failed',{requestId:_visionRequestId,route:'/api/openrouter/vision',statusCode:_vr.status,error:window._aplusLastAIError.error,detail:window._aplusLastAIError.detail});
+      showGroqError('❌ <strong>فشل تحليل الملف:</strong> '+escapeHtml(_visionWhy));
     }
-  }catch(_ve){}
+  }catch(_ve){
+    var _visionNetworkError=String(_ve&&_ve.message||_ve&&_ve.name||'network');
+    window._aplusLastAIError={route:'/api/openrouter/vision',requestId:_visionRequestId,statusCode:0,error:'network',detail:_visionNetworkError};
+    _aplusAITrace('client_network_error',{requestId:_visionRequestId,route:'/api/openrouter/vision',detail:_visionNetworkError});
+    showGroqError('🌐 <strong>تعذر الاتصال بتحليل الملف:</strong> '+escapeHtml(_visionNetworkError)+' — requestId: '+escapeHtml(_visionRequestId));
+  }
   hideAiLoader();
-  showNotification('⚠️ تعذر الاتصال بخدمة تحليل الصور','#f59e0b');
+  var _visionFailure=window._aplusLastAIError;
+  showNotification('⚠️ فشل تحليل الملف: '+String(_visionFailure&&(_visionFailure.error||_visionFailure.detail)||'راجع سجل الأخطاء'),'#f59e0b',7000);
   return null;
   
   const VISION_MODELS=[
@@ -21434,7 +21507,7 @@ if(document.getElementById('startSummary'))document.getElementById('startSummary
 
   let textChunk=(function(){
     const t=activeText||'';
-    const limit=_geminiKey?GEMINI_MAX_CHARS:MAX_PROMPT_CHARS;
+    const limit=AI_FILE_CONTENT_CHAR_LIMIT;
     return t.length<=limit?t:t.substring(0,limit)+'\n\n[... تم اختصار النص للحد الأقصى ...]';
   })();
   /* ── كشف اللغة + مستوى التفصيل ── */
@@ -21695,7 +21768,7 @@ if(document.getElementById('startExplain'))document.getElementById('startExplain
 
   let textChunk=(function(){
     const t=activeText||'';
-    const limit=_geminiKey?GEMINI_MAX_CHARS:MAX_PROMPT_CHARS;
+    const limit=AI_FILE_CONTENT_CHAR_LIMIT;
     return t.length<=limit?t:t.substring(0,limit)+'\n\n[... تم اختصار النص للحد الأقصى ...]';
   })();
   let prompt=`PROTOCOL — apply strictly to every file:
@@ -24725,35 +24798,50 @@ ${rawText.substring(0,8000)}`;
 
 async function handleAssignFile(input){
   let file=input.files[0];if(!file)return;
+  _aplusAITrace('file_selected',{flow:'assignment',fileType:String(file.type||'unknown').slice(0,80),fileBytes:Number(file.size)||0});
   const icon=_isPdfFile(file)?'📄':_isImageFile(file)?'🖼️':'📃';
   _showAssignBadge(file.name,icon);
   try{
     if(_isPdfFile(file)){
       let text=await parsePdf(file);
+      _aplusAITrace('file_parsed',{flow:'assignment',fileType:String(file.type||'unknown').slice(0,80),textChars:String(text||'').length});
       assignAttachedContent=text;
       await _analyzeAssignContent(text,'📄 '+file.name,'📄');
     }else if(_isImageFile(file)){
       let reader=new FileReader();
       reader.onload=async function(ev){
-        let imgData=ev.target.result;
-        showNotification('⏳ جاري تحليل الصورة...','#f59e0b');
-        let ocrPrompt=`اقرأ كل النص الموجود في هذه الصورة بدقة تامة واستخرجه كاملاً كما هو. ثم استخرج:\n1. عنوان/موضوع الواجب\n2. المتطلبات والمعايير\n3. أي تعليمات خاصة\nأجب بالعربية.`;
-        let analysis=await callGroq(ocrPrompt,'أنت خبير OCR وقراءة الوثائق الأكاديمية.',1400);
-        if(analysis){
-          assignAttachedContent=analysis;assignFileRequirements=analysis;
-          let topicEl=document.getElementById('assignTopic');
-          if(topicEl&&!topicEl.value.trim()){let lines=analysis.split('\n').filter(l=>l.trim().length>8&&l.trim().length<120);if(lines[0])topicEl.value=lines[0].trim().substring(0,120);}
-          _setAssignBadgeDone('تم التحليل');
-          showNotification('📄 استخراج نص · واجب أكاديمي — تم استخراج النص ✅','#7c3aed');
+        try{
+          let imgData=ev.target.result;
+          showNotification('⏳ جاري تحليل الصورة...','#f59e0b');
+          let ocrPrompt=`اقرأ كل النص الموجود في هذه الصورة بدقة تامة واستخرجه كاملاً كما هو. ثم استخرج:\n1. عنوان/موضوع الواجب\n2. المتطلبات والمعايير\n3. أي تعليمات خاصة\nأجب بالعربية.`;
+          let analysis=await callGroqVision(imgData,ocrPrompt,1400);
+          if(analysis){
+            assignAttachedContent=analysis;assignFileRequirements=analysis;
+            let topicEl=document.getElementById('assignTopic');
+            if(topicEl&&!topicEl.value.trim()){let lines=analysis.split('\n').filter(l=>l.trim().length>8&&l.trim().length<120);if(lines[0])topicEl.value=lines[0].trim().substring(0,120);}
+            _setAssignBadgeDone('تم التحليل');
+            showNotification('📄 استخراج نص · واجب أكاديمي — تم استخراج النص ✅','#7c3aed');
+          }else{
+            var imageErr=window._aplusLastAIError||{};
+            showNotification('❌ تعذر تحليل الصورة: '+[imageErr.statusCode?'HTTP '+imageErr.statusCode:'',imageErr.error||'',imageErr.detail||'',imageErr.requestId?'requestId: '+imageErr.requestId:''].filter(Boolean).join(' — '),'#dc2626',9000);
+          }
+        }catch(imageError){
+          _aplusAITrace('file_parse_failed',{flow:'assignment-image',detail:String(imageError&&imageError.message||imageError||'unknown')});
+          showNotification('❌ تعذر تحليل الصورة: '+String(imageError&&imageError.message||imageError||'unknown'),'#dc2626',9000);
         }
       };
+      reader.onerror=function(){showNotification('❌ تعذرت قراءة ملف الصورة','#dc2626');};
       reader.readAsDataURL(file);
     }else{
       let text=_isWordFile(file)?await _readWordText(file):await file.text();
+      _aplusAITrace('file_parsed',{flow:'assignment',fileType:String(file.type||'unknown').slice(0,80),textChars:String(text||'').length});
       assignAttachedContent=text;
       await _analyzeAssignContent(text,file.name,'📃');
     }
-  }catch(e){showNotification('❌ خطأ في قراءة الملف: '+e.message,'#dc2626');}
+  }catch(e){
+    _aplusAITrace('file_parse_failed',{flow:'assignment',detail:String(e&&e.message||e||'unknown')});
+    showNotification('❌ خطأ في قراءة الملف: '+e.message,'#dc2626');
+  }
   input.value='';
 }
 window.handleAssignFile=handleAssignFile;
@@ -24787,7 +24875,7 @@ async function captureAssignPhoto(){
 2. المتطلبات والمعايير
 3. أي تعليمات خاصة
 أجب بالعربية بشكل منظم.`;
-  let analysis=await callGroq(ocrPrompt,'أنت خبير في قراءة الوثائق الأكاديمية واستخراج متطلبات الواجبات.',1400);
+  let analysis=await callGroqVision(imgData,ocrPrompt,1400);
   if(analysis){
     assignAttachedContent=analysis;
     assignFileRequirements=analysis;
@@ -25429,7 +25517,7 @@ You MUST hit the exact target word count. Count as you write. If any section is 
 
 قواعد إنتاج داخلية — طبّق أثرها فقط ولا تذكرها أو تنقلها داخل النص النهائي:
 """
-${effectiveAssignRequirements.substring(0,50000)}
+${effectiveAssignRequirements.substring(0,35000)}
 """
 قائمة البنود/العناوين/الحقول التي يجب أن تظهر في الناتج:
 ${_requirementLabelsText||'[استخرج البنود من النص أعلاه وأبقها ظاهرة]'}
@@ -25452,7 +25540,7 @@ ${_humanRules}`:`You are a ${_specLabel} student writing a finished academic ass
 
 Internal production rules — apply their effect only; never mention, quote, summarize, label, or reproduce them in the final document:
 """
-${effectiveAssignRequirements.substring(0,50000)}
+${effectiveAssignRequirements.substring(0,35000)}
 """
 Required visible labels, fields, headings, and rubric items:
 ${_requirementLabelsText||'[Extract the required items from the supplied text and keep them visible]'}
@@ -25856,8 +25944,15 @@ Use each item's original label and write academically relevant content. Do not m
       await addPoint();
 
     }else{
-      showNotification('❌ تعذّر إنشاء الواجب الآن — الخدمة مشغولة أو الاتصال ضعيف. حاول مرة أخرى بعد قليل.','#dc2626');
-      try{showGroqError('❌ <strong>لم يتم إنشاء الواجب</strong><br>السبب المحتمل: انقطاع شبكة، أو ضغط على خادم الذكاء الاصطناعي، أو مفتاح API غير مفعّل.<br>الحل: انتظر ١٠–٢٠ ثانية ثم اضغط <b>إنشاء الواجب الأكاديمي</b> مرة أخرى.');}catch(_e){}
+      var _assignmentAIError=window._aplusLastAIError||{};
+      var _assignmentDetail=[
+        _assignmentAIError.statusCode?'HTTP '+_assignmentAIError.statusCode:'',
+        _assignmentAIError.error||'no_response',
+        _assignmentAIError.detail||'',
+        _assignmentAIError.requestId?'requestId: '+_assignmentAIError.requestId:''
+      ].filter(Boolean).join(' — ');
+      showNotification('❌ تعذّر إنشاء الواجب: '+_assignmentDetail,'#dc2626',9000);
+      try{showGroqError('❌ <strong>لم يتم إنشاء الواجب:</strong> '+escapeHtml(_assignmentDetail));}catch(_e){}
     }
   }catch(_assignErr){
     console.error('[Assignment Error]',_assignErr);
