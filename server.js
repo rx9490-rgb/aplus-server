@@ -671,6 +671,7 @@ async function initDB() {
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS login_attempts INTEGER DEFAULT 0`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS locked_until BIGINT DEFAULT 0`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN DEFAULT FALSE`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS email_confirmed_by_user BOOLEAN DEFAULT FALSE`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS employee_code TEXT`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS device_fingerprint TEXT`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS staff_role TEXT DEFAULT ''`,
@@ -3257,13 +3258,19 @@ app.post("/api/auth/admin-create", async (req, res) => {
 
 app.post("/api/auth/register", async (req, res) => {
   try {
-    const { fullName, email, password } = req.body;
+    await dbInitPromise;
+    if (dbInitError) {
+      return res.status(503).json({ ok: false, msg: "قاعدة البيانات غير جاهزة، أعد المحاولة بعد قليل" });
+    }
+    const { fullName, email, password, confirmEmail } = req.body;
     if (!email || !password)
       return res.json({ ok: false, msg: "البريد الإلكتروني وكلمة المرور مطلوبان" });
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email))
       return res.json({ ok: false, msg: "صيغة البريد الإلكتروني غير صحيحة" });
     if (password.length < 6)
       return res.json({ ok: false, msg: "كلمة المرور 6 أحرف على الأقل" });
+    if (confirmEmail !== true)
+      return res.json({ ok: false, confirmationRequired: true, msg: "يرجى تأكيد صحة البريد الإلكتروني أولاً" });
 
     const norm = email.toLowerCase().trim();
     const ex = await db.query("SELECT email, deleted_at FROM users WHERE email=$1", [norm]);
@@ -3271,7 +3278,7 @@ app.post("/api/auth/register", async (req, res) => {
     if (ex.rows.length > 0) {
       if (ex.rows[0].deleted_at) {
         await db.query(
-          "UPDATE users SET deleted_at=NULL, full_name=$1, password_hash=$2, last_seen=$3 WHERE email=$4",
+          "UPDATE users SET deleted_at=NULL, full_name=$1, password_hash=$2, email_confirmed_by_user=TRUE, last_seen=$3 WHERE email=$4",
           [fullName || "", hashPassword(password), Date.now(), norm]
         );
         return res.json({ ok: true, msg: "تم إعادة تفعيل حسابك", reactivated: true });
@@ -3280,32 +3287,13 @@ app.post("/api/auth/register", async (req, res) => {
     }
 
     await db.query(
-      `INSERT INTO users (email, full_name, password_hash, created_at, last_seen)
-       VALUES ($1,$2,$3,$4,$4)`,
+      `INSERT INTO users (email, full_name, password_hash, email_confirmed_by_user, created_at, last_seen)
+       VALUES ($1,$2,$3,TRUE,$4,$4)`,
       [norm, fullName?.trim() || "", hashPassword(password), Date.now()]
     );
 
-    // إرسال كود تأكيد البريد الإلكتروني
-    const verifyCode   = String(Math.floor(100000 + Math.random() * 900000));
-    const verifyExpiry = Date.now() + 15 * 60_000;
-    await db.query("DELETE FROM email_verification_tokens WHERE email=$1", [norm]);
-    await db.query(
-      "INSERT INTO email_verification_tokens (token, email, expires_at, used, created_at) VALUES ($1,$2,$3,FALSE,$4)",
-      [verifyCode, norm, verifyExpiry, Date.now()]
-    );
-    const emailSent = await sendVerificationEmail(norm, verifyCode, fullName?.trim() || "");
-    if (!emailSent) {
-      await db.query("DELETE FROM email_verification_tokens WHERE email=$1 AND token=$2", [norm, verifyCode]);
-      return res.status(503).json({
-        ok: true,
-        requiresVerification: true,
-        email: norm,
-        emailSent: false,
-        msg: "تم إنشاء الحساب، لكن تعذر إرسال الكود. أعد المحاولة بعد تفعيل خدمة البريد."
-      });
-    }
     broadcastEvent({ type: "users_updated" });
-    res.json({ ok: true, requiresVerification: true, email: norm, emailSent: true, msg: "تم إرسال كود التأكيد على بريدك الإلكتروني" });
+    res.json({ ok: true, email: norm, emailConfirmedByUser: true, msg: "تم إنشاء الحساب بعد تأكيد صحة البريد" });
   } catch (e) {
     console.error("register error:", e.message);
     res.status(500).json({ ok: false, msg: "خطأ في الخادم" });
@@ -3346,7 +3334,7 @@ app.post("/api/auth/login", async (req, res) => {
     if (user.banned)     return res.json({ ok: false, msg: "هذا الحساب محظور من قِبل الإدارة" });
 
     // ❸٫٥ فحص تأكيد البريد الإلكتروني
-    if (!user.email_verified && !user.is_admin && !user.is_super_admin) {
+    if (!user.email_verified && !user.email_confirmed_by_user && !user.is_admin && !user.is_super_admin) {
       return res.json({ ok: false, requiresVerification: true, email: norm, msg: "⚠️ يرجى تأكيد بريدك الإلكتروني أولاً — راجع صندوق الوارد" });
     }
 
