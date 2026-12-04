@@ -6034,6 +6034,18 @@ function openRouterTextContent(content) {
   return "";
 }
 
+// محتوى البث يُجمع قطعةً قطعة؛ لا تقصّ المسافات من حدود القطع.
+function openRouterStreamTextContent(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map((part) => {
+      if (typeof part === "string") return part;
+      return typeof part?.text === "string" ? part.text : "";
+    }).join("");
+  }
+  return "";
+}
+
 // النماذج مضبوطة كخيارات إدارية. الواجبات تستخدم نموذجاً واحداً،
 // مع محاولة احتياطية واحدة فقط إذا أعاد المزود HTTP 200 بلا محتوى.
 //
@@ -6701,7 +6713,7 @@ app.post("/api/openrouter/stream", async (req, res) => {
             const choice = d?.choices?.[0] || {};
             finishReason = choice.finish_reason || choice.finishReason || finishReason;
             const rawContent = choice?.delta?.content ?? choice?.message?.content;
-            const content = openRouterTextContent(rawContent);
+            const content = openRouterStreamTextContent(rawContent);
             if (content) {
               attemptText += content;
               if (sentAny) {
