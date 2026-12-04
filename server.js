@@ -3965,7 +3965,7 @@ app.delete("/api/feedback/:id", async (req, res) => {
 const PUBLIC_SETTING_KEYS = new Set([
    "systemName", "primaryColor", "social_links", "sala_store_url", "salla_product_id",
   "adsEnabled", "servicesOrder", "deletedServices", "screenBanners", "socialFooterText",
-  "svcSettings", "subscriptionPrice", "allowRegistration",
+  "svcSettings", "subscriptionPrice", "subscriptionOriginalPrice", "allowRegistration",
   "welcomeMessage", "allFree", "allFreeStamp", "motivationalQuotes"
 ]);
 
@@ -4329,18 +4329,43 @@ app.put("/api/settings/subscription-price", async (req, res) => {
     }
 
     const price = Number(req.body?.subscriptionPrice);
-    if (!Number.isFinite(price) || price < 1 || price > 9999) {
-      return res.status(400).json({ ok: false, error: "invalid_subscription_price" });
+    let originalPrice;
+    if (req.body?.subscriptionOriginalPrice === undefined) {
+      const savedOriginal = await db.query(
+        "SELECT value FROM settings WHERE key=$1 LIMIT 1",
+        ["subscriptionOriginalPrice"]
+      );
+      const existingOriginal = Number(savedOriginal.rows[0]?.value);
+      originalPrice = Number.isFinite(existingOriginal) && existingOriginal >= 1
+        ? existingOriginal
+        : 75;
+    } else {
+      originalPrice = Number(req.body.subscriptionOriginalPrice);
+    }
+    if (
+      !Number.isFinite(price) || price < 1 || price > 9999 ||
+      !Number.isFinite(originalPrice) || originalPrice < 1 || originalPrice > 9999
+    ) {
+      return res.status(400).json({ ok: false, error: "invalid_subscription_prices" });
     }
 
     const subscriptionPrice = Math.round(price * 100) / 100;
+    const subscriptionOriginalPrice = Math.round(originalPrice * 100) / 100;
     await db.query(
-      "INSERT INTO settings (key,value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=$2",
-      ["subscriptionPrice", JSON.stringify(subscriptionPrice)]
+      `INSERT INTO settings (key,value)
+       VALUES ($1,$2),($3,$4)
+       ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`,
+      [
+        "subscriptionPrice",
+        JSON.stringify(subscriptionPrice),
+        "subscriptionOriginalPrice",
+        JSON.stringify(subscriptionOriginalPrice),
+      ]
     );
     broadcastEvent({ type: "settings_updated", key: "subscriptionPrice", value: subscriptionPrice });
+    broadcastEvent({ type: "settings_updated", key: "subscriptionOriginalPrice", value: subscriptionOriginalPrice });
     res.set("Cache-Control", "no-store");
-    return res.json({ ok: true, subscriptionPrice });
+    return res.json({ ok: true, subscriptionPrice, subscriptionOriginalPrice });
   } catch (error) {
     console.error("subscription price update failed:", error?.message || error);
     return res.status(500).json({ ok: false, error: "subscription_price_update_failed" });
