@@ -6034,8 +6034,8 @@ function openRouterTextContent(content) {
   return "";
 }
 
-// النماذج مضبوطة كخيارات إدارية، لكن كل طلب يختار نموذجاً واحداً فقط.
-// لا توجد مراجعات أو محاولات احتياطية مدفوعة تلقائية.
+// النماذج مضبوطة كخيارات إدارية. الواجبات تستخدم نموذجاً واحداً،
+// مع محاولة احتياطية واحدة فقط إذا أعاد المزود HTTP 200 بلا محتوى.
 //
 // Blackbox اختياري لأن اسم الموديل يتغير حسب ما هو متاح في OpenRouter.
 // لتفعيله أضف AI_BLACKBOX_MODEL بالمعرّف الظاهر في OpenRouter.
@@ -6231,7 +6231,11 @@ async function openRouterCompletion(model, messages, maxTokens, temperature = 0.
       statusCode: response.status,
       model,
     }));
-    const data = await response.json().catch(() => ({}));
+    const responseBody = await response.text().catch(() => "");
+    let data = null;
+    try {
+      data = responseBody ? JSON.parse(responseBody) : null;
+    } catch {}
     const apiError = openRouterPayloadError(data);
     if (!response.ok || apiError) {
       return {
@@ -6241,9 +6245,32 @@ async function openRouterCompletion(model, messages, maxTokens, temperature = 0.
       };
     }
     const content = openRouterTextContent(data?.choices?.[0]?.message?.content);
-    return content
-      ? { ok: true, content, model }
-      : { ok: false, status: 502, message: "empty_response" };
+    if (content) return { ok: true, content, model };
+
+    const choices = Array.isArray(data?.choices) ? data.choices : [];
+    const choice = choices[0] && typeof choices[0] === "object" ? choices[0] : null;
+    const message = choice?.message && typeof choice.message === "object" ? choice.message : null;
+    const diagnostics = {
+      contentType: response.headers.get("content-type") || null,
+      bodyChars: responseBody.length,
+      responseKeys: data && typeof data === "object" && !Array.isArray(data)
+        ? Object.keys(data).slice(0, 20)
+        : [],
+      choiceCount: choices.length,
+      choiceKeys: choice ? Object.keys(choice).slice(0, 20) : [],
+      messageKeys: message ? Object.keys(message).slice(0, 20) : [],
+      finishReason: choice?.finish_reason || choice?.finishReason || null,
+    };
+    console.warn("[AI_DIAG]", JSON.stringify({
+      event: "openrouter_empty_response",
+      requestId: requestMeta.requestId || null,
+      route: requestMeta.route || "/api/ai/call",
+      task: requestMeta.task || "assignment",
+      model,
+      statusCode: response.status,
+      ...diagnostics,
+    }));
+    return { ok: false, status: 502, message: "empty_response", diagnostics };
   } catch (error) {
     return {
       ok: false,
@@ -6266,16 +6293,41 @@ async function generateAssignmentOnce(prompt, systemPrompt, maxTokens, isArabicR
     "نفّذ جميع المتطلبات في استدعاء واحد. قبل إخراج الإجابة، راجعها داخلياً مرة واحدة للتأكد من اكتمال البنود والعناوين والجداول المطلوبة، وصحح ما تستطيع ضمن الإجابة نفسها. لا تحذف مطلباً ولا تضف أقساماً غير مطلوبة."
   ].filter(Boolean).join("\n\n");
   const model = isArabicRequest ? ARABIC_MODEL : OPENROUTER_MODELS[0];
-  const result = await openRouterCompletion(
+  const messages = [
+    { role: "system", content: [AI_QUALITY_SYSTEM, effectiveSystemPrompt].filter(Boolean).join("\n\n") },
+    { role: "user", content: String(prompt) }
+  ];
+  let result = await openRouterCompletion(
     model,
-    [
-      { role: "system", content: [AI_QUALITY_SYSTEM, effectiveSystemPrompt].filter(Boolean).join("\n\n") },
-      { role: "user", content: String(prompt) }
-    ],
+    messages,
     maxTokens,
     0.1,
     { requestId, route: "/api/ai/call", task: "assignment" }
   );
+
+  // إعادة واحدة فقط عند رد فارغ؛ لا نكرر أخطاء الشبكة أو أخطاء المزود.
+  const fallbackModel = safeOpenRouterModel(
+    process.env.AI_FALLBACK_MODEL,
+    "deepseek/deepseek-chat-v3.1"
+  );
+  if (!result.ok && result.message === "empty_response" && fallbackModel !== model) {
+    console.info("[AI_DIAG]", JSON.stringify({
+      event: "openrouter_empty_response_retry",
+      requestId: requestId || null,
+      route: "/api/ai/call",
+      task: "assignment",
+      primaryModel: model,
+      fallbackModel,
+      finishReason: result.diagnostics?.finishReason || null,
+    }));
+    result = await openRouterCompletion(
+      fallbackModel,
+      messages,
+      maxTokens,
+      0.1,
+      { requestId, route: "/api/ai/call", task: "assignment", attempt: 2 }
+    );
+  }
   if (!result.ok) return result;
 
   // فحص محلي بلا استدعاء مدفوع إضافي؛ لا نرسل ناتجاً ناقصاً بصمت.
