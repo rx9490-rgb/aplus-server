@@ -6582,10 +6582,13 @@ app.post("/api/openrouter/stream", async (req, res) => {
   let sentAny = false;
   const requestText = `${effectiveSystemPrompt}\n${prompt}`;
   const isArabicRequest = language === "en" ? false : /[\u0600-\u06ff]/.test(requestText);
-  // طلب بث واحد إلى نموذج واحد فقط، حتى عند فشل المزود أو انقطاع الاتصال.
-  const requestModels = [
-    isArabicRequest ? ARABIC_MODEL : OPENROUTER_MODELS[0]
-  ];
+  // النموذج الاحتياطي يُجرّب مرة واحدة فقط إذا لم يصل أي نص من البث الأول.
+  const primaryModel = isArabicRequest ? ARABIC_MODEL : OPENROUTER_MODELS[0];
+  const fallbackModel = safeOpenRouterModel(
+    process.env.AI_FALLBACK_MODEL,
+    "deepseek/deepseek-chat-v3.1"
+  );
+  const requestModels = [...new Set([primaryModel, fallbackModel].filter(Boolean))];
   let clientGone = false;
   res.on("close", () => {
     if (!res.writableEnded) clientGone = true;
@@ -6597,10 +6600,11 @@ app.post("/api/openrouter/stream", async (req, res) => {
     models: requestModels
   });
 
-  for (const model of requestModels) {
+  for (let modelIndex = 0; modelIndex < requestModels.length; modelIndex++) {
+    const model = requestModels[modelIndex];
     if (clientGone) return;
     if (sentAny) break;
-      /* محاولة واحدة فقط؛ لا ننتقل إلى مزود أو نموذج احتياطي. */
+      /* محاولة واحدة لكل نموذج؛ الاحتياطي لا يعمل إلا عند انعدام النص تماماً. */
       for (let attempt = 0; attempt < 1; attempt++) {
       const ctrl = new AbortController();
       const tm = setTimeout(() => ctrl.abort(), 90000);
@@ -6643,6 +6647,13 @@ app.post("/api/openrouter/stream", async (req, res) => {
 
         if (!upstream.body) {
           lastErr = { status: 200, body: "empty_stream" };
+          aiDiagnostic(req, "openrouter_empty_stream", {
+            model,
+            statusCode: upstream.status,
+            contentType: upstream.headers.get("content-type") || null,
+            reason: "missing_body",
+            finishReason: null,
+          });
           break;
         }
         if (!(upstream.headers.get("content-type") || "").toLowerCase().includes("text/event-stream")) {
@@ -6672,6 +6683,36 @@ app.post("/api/openrouter/stream", async (req, res) => {
         let buf = "";
         let attemptText = "";
         let upstreamError = null;
+        let finishReason = null;
+        let upstreamFrameCount = 0;
+        const consumeUpstreamLine = (rawLine) => {
+          const line = String(rawLine || "").trim();
+          if (!line || line === "data: [DONE]" || !line.startsWith("data:")) return;
+          const payloadText = line.slice(5).trim();
+          if (!payloadText || payloadText === "[DONE]") return;
+          try {
+            const d = JSON.parse(payloadText);
+            upstreamFrameCount++;
+            const apiError = openRouterPayloadError(d);
+            if (apiError) {
+              upstreamError = apiError;
+              return;
+            }
+            const choice = d?.choices?.[0] || {};
+            finishReason = choice.finish_reason || choice.finishReason || finishReason;
+            const rawContent = choice?.delta?.content ?? choice?.message?.content;
+            const content = openRouterTextContent(rawContent);
+            if (content) {
+              attemptText += content;
+              if (sentAny) {
+                res.write(`data: ${JSON.stringify({ text: content })}\n\n`);
+              } else if (attemptText.trim()) {
+                sentAny = true;
+                res.write(`data: ${JSON.stringify({ text: attemptText })}\n\n`);
+              }
+            }
+          } catch {}
+        };
         while (true) {
           if (clientGone) {
             ctrl.abort();
@@ -6682,25 +6723,11 @@ app.post("/api/openrouter/stream", async (req, res) => {
           buf += decoder.decode(value, { stream: true });
           const lines = buf.split("\n");
           buf = lines.pop();
-          for (let line of lines) {
-            line = line.trim();
-            if (!line || line === "data: [DONE]") continue;
-            if (!line.startsWith("data: ")) continue;
-            try {
-              const d = JSON.parse(line.slice(6));
-              const apiError = openRouterPayloadError(d);
-              if (apiError) {
-                upstreamError = apiError;
-                continue;
-              }
-              const c = d.choices?.[0]?.delta?.content;
-              if (c) {
-                attemptText += c;
-                sentAny = true;
-                res.write(`data: ${JSON.stringify({ text: c })}\n\n`);
-              }
-            } catch {}
-          }
+          for (const line of lines) consumeUpstreamLine(line);
+        }
+        buf += decoder.decode();
+        if (buf.trim()) {
+          for (const line of buf.split(/\r?\n/)) consumeUpstreamLine(line);
         }
         if (upstreamError) {
           lastErr = {
@@ -6711,6 +6738,14 @@ app.post("/api/openrouter/stream", async (req, res) => {
         }
         if (!attemptText.trim()) {
           lastErr = { status: 200, body: "empty_stream" };
+          aiDiagnostic(req, "openrouter_empty_stream", {
+            model,
+            statusCode: upstream.status,
+            contentType: upstream.headers.get("content-type") || null,
+            reason: "no_text_content",
+            finishReason,
+            frameCount: upstreamFrameCount,
+          });
           break;
         }
         res.write(`data: ${JSON.stringify({ msg: "done" })}\n\n`);
@@ -6729,6 +6764,15 @@ app.post("/api/openrouter/stream", async (req, res) => {
         clearTimeout(tm);
       }
     }
+    if (lastErr?.body === "empty_stream" && !sentAny && modelIndex === 0 && requestModels.length > 1) {
+      aiDiagnostic(req, "openrouter_empty_stream_retry", {
+        primaryModel: model,
+        fallbackModel: requestModels[1],
+        statusCode: lastErr.status || 200,
+      });
+      continue;
+    }
+    if (lastErr) break;
   }
 
   if (lastErr || !sentAny) {
