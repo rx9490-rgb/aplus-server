@@ -6342,8 +6342,67 @@ async function generateAssignmentOnce(prompt, systemPrompt, maxTokens, isArabicR
   }
   if (!result.ok) return result;
 
-  // فحص محلي بلا استدعاء مدفوع إضافي؛ لا نرسل ناتجاً ناقصاً بصمت.
-  const audit = auditAssignmentQuality(result.content, prompt);
+  // إذا أخفق فحص الاكتمال، اطلب تصحيحاً واحداً موجهاً قبل رفض الواجب.
+  let audit = auditAssignmentQuality(result.content, prompt);
+  if (!audit.ok) {
+    const repairModel = fallbackModel !== model ? fallbackModel : model;
+    const repairPrompt = [
+      String(prompt),
+      "",
+      "[COMPLETENESS REPAIR]",
+      "Your previous draft failed these required checks:",
+      ...audit.issues.map((issue) => `- ${issue}`),
+      "",
+      "Regenerate the complete final assignment, not a note about the errors.",
+      "Preserve the requested language and every original requirement.",
+      "Include every missing required label verbatim and visibly at least once.",
+      "Do not omit required sections, tables, or rubric fields."
+    ].join("\n");
+    console.info("[AI_DIAG]", JSON.stringify({
+      event: "assignment_quality_repair",
+      requestId: requestId || null,
+      route: "/api/ai/call",
+      primaryModel: model,
+      repairModel,
+      issueCount: audit.issues.length,
+      missingLabelCount: audit.missingLabels.length,
+    }));
+    const repaired = await openRouterCompletion(
+      repairModel,
+      [
+        {
+          role: "system",
+          content: [
+            AI_QUALITY_SYSTEM,
+            effectiveSystemPrompt,
+            "This is a correction pass. Return only a complete corrected assignment. Follow the original requirements and include every required label."
+          ].filter(Boolean).join("\n\n")
+        },
+        { role: "user", content: repairPrompt }
+      ],
+      maxTokens,
+      0.1,
+      { requestId, route: "/api/ai/call", task: "assignment_quality_repair", attempt: 2 }
+    );
+    if (repaired.ok) {
+      const repairedAudit = auditAssignmentQuality(repaired.content, prompt);
+      if (repairedAudit.ok) return { ...repaired, audit: repairedAudit };
+      audit = repairedAudit;
+    } else {
+      console.warn("[AI_DIAG]", JSON.stringify({
+        event: "assignment_quality_repair_failed",
+        requestId: requestId || null,
+        route: "/api/ai/call",
+        statusCode: repaired.status || null,
+        detail: sanitizeMonitorText(repaired.message || "repair_failed", 300),
+      }));
+      return {
+        ok: false,
+        status: repaired.status || 503,
+        message: `assignment_quality_repair_failed:${repaired.message || "upstream_error"}`,
+      };
+    }
+  }
   if (!audit.ok) {
     return {
       ok: false,
